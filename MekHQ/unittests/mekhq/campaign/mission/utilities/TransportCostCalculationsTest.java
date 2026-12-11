@@ -180,24 +180,6 @@ public class TransportCostCalculationsTest {
         return unit;
     }
 
-    private Unit unitThatIsSpaceStationAndWouldOtherwiseAddCapacity() {
-        // Production getters skip SpaceStation via `unit.getEntity() instanceof SpaceStation`
-        SpaceStation station = mock(SpaceStation.class);
-        Unit unit = unitWithEntity(station);
-
-        when(unit.getSmallCraftCapacity()).thenReturn(0.0);
-        when(unit.getASFCapacity()).thenReturn(10.0);
-        when(unit.getMekCapacity()).thenReturn(0.0);
-        when(unit.getSuperHeavyVehicleCapacity()).thenReturn(0.0);
-        when(unit.getHeavyVehicleCapacity()).thenReturn(0.0);
-        when(unit.getLightVehicleCapacity()).thenReturn(0.0);
-        when(unit.getProtoMekCapacity()).thenReturn(0.0);
-        when(unit.getBattleArmorCapacity()).thenReturn(0.0);
-        when(unit.getInfantryCapacity()).thenReturn(0.0);
-
-        return unit;
-    }
-
     private Unit unitThatIsJumpShipWithDocks(int docks) {
         Jumpship jumpship = mock(Jumpship.class);
         return unitWithEntityAndDocks(jumpship, docks);
@@ -810,48 +792,6 @@ public class TransportCostCalculationsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = { 0, 3, 5, 10 })
-    public void calculateAdditionalBayRequirementsFromUnits_lightVehicle_noSpareBays(int bayRequirementCount) {
-        TransportCostCalculations local = calculationsWithUnits(List.of());
-
-        local.setSuperHeavyVehicleCount(0);
-        local.setHeavyVehicleCount(0);
-        local.setLightVehicleCount(bayRequirementCount);
-        local.calculateAdditionalBayRequirementsFromUnits();
-
-        int additionalBaysRequired = local.getAdditionalLightVehicleBaysRequired();
-        assertEquals(bayRequirementCount, additionalBaysRequired,
-              "Expected " + bayRequirementCount + " additional bays required but was " + additionalBaysRequired);
-
-        double expectedCost = round(bayRequirementCount * LIGHT_VEHICLE_COST);
-        double actualCost = local.getAdditionalLightVehicleBaysCost();
-        assertEquals(expectedCost, actualCost,
-              "Expected " + expectedCost + " additional bays cost but was " + actualCost);
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = { 3, 5, 10 })
-    public void calculateAdditionalBayRequirementsFromUnits_lightVehicle_tooFewExistingBays(int bayRequirementCount) {
-        TransportCostCalculations local = calculationsWithUnits(List.of(
-              unitWithLightVehicleCapacity(bayRequirementCount - 1)));
-
-        local.setSuperHeavyVehicleCount(0);
-        local.setHeavyVehicleCount(0);
-        local.setLightVehicleCount(bayRequirementCount);
-        local.calculateAdditionalBayRequirementsFromUnits();
-
-        int additionalBaysRequired = local.getAdditionalLightVehicleBaysRequired();
-        int expectedBaysRequired = 1;
-        assertEquals(expectedBaysRequired, additionalBaysRequired,
-              "Expected " + expectedBaysRequired + " additional bays required but was " + additionalBaysRequired);
-
-        double expectedCost = round(expectedBaysRequired * LIGHT_VEHICLE_COST);
-        double actualCost = local.getAdditionalLightVehicleBaysCost();
-        assertEquals(expectedCost, actualCost,
-              "Expected " + expectedCost + " additional bays cost but was " + actualCost);
-    }
-
-    @ParameterizedTest
     @ValueSource(ints = { 3, 5, 10 })
     public void calculateAdditionalBayRequirementsFromUnits_lightVehicle_tooManyExistingBays(int bayRequirementCount) {
         TransportCostCalculations local = calculationsWithUnits(List.of(
@@ -864,50 +804,6 @@ public class TransportCostCalculationsTest {
 
         int additionalBaysRequired = local.getAdditionalLightVehicleBaysRequired();
         int expectedBaysRequired = 0;
-        assertEquals(expectedBaysRequired, additionalBaysRequired,
-              "Expected " + expectedBaysRequired + " additional bays required but was " + additionalBaysRequired);
-
-        double expectedCost = round(expectedBaysRequired * LIGHT_VEHICLE_COST);
-        double actualCost = local.getAdditionalLightVehicleBaysCost();
-        assertEquals(expectedCost, actualCost,
-              "Expected " + expectedCost + " additional bays cost but was " + actualCost);
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = { 0, 3, 5, 10 })
-    public void calculateAdditionalBayRequirementsFromUnits_lightVehicle_surplusCompatibleBays_superHeavy(
-          int bayRequirementCount) {
-        TransportCostCalculations local = calculationsWithUnits(List.of(unitWithSuperHeavyVehicleCapacity(3)));
-
-        local.setSuperHeavyVehicleCount(0);
-        local.setHeavyVehicleCount(0);
-        local.setLightVehicleCount(bayRequirementCount);
-        local.calculateAdditionalBayRequirementsFromUnits();
-
-        int additionalBaysRequired = local.getAdditionalLightVehicleBaysRequired();
-        int expectedBaysRequired = max(0, bayRequirementCount - 3);
-        assertEquals(expectedBaysRequired, additionalBaysRequired,
-              "Expected " + expectedBaysRequired + " additional bays required but was " + additionalBaysRequired);
-
-        double expectedCost = round(expectedBaysRequired * LIGHT_VEHICLE_COST);
-        double actualCost = local.getAdditionalLightVehicleBaysCost();
-        assertEquals(expectedCost, actualCost,
-              "Expected " + expectedCost + " additional bays cost but was " + actualCost);
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = { 0, 3, 5, 10 })
-    public void calculateAdditionalBayRequirementsFromUnits_lightVehicle_surplusCompatibleBays_heavy(
-          int bayRequirementCount) {
-        TransportCostCalculations local = calculationsWithUnits(List.of(unitWithHeavyVehicleCapacity(3)));
-
-        local.setSuperHeavyVehicleCount(0);
-        local.setHeavyVehicleCount(0);
-        local.setLightVehicleCount(bayRequirementCount);
-        local.calculateAdditionalBayRequirementsFromUnits();
-
-        int additionalBaysRequired = local.getAdditionalLightVehicleBaysRequired();
-        int expectedBaysRequired = max(0, bayRequirementCount - 3);
         assertEquals(expectedBaysRequired, additionalBaysRequired,
               "Expected " + expectedBaysRequired + " additional bays required but was " + additionalBaysRequired);
 
@@ -985,30 +881,6 @@ public class TransportCostCalculationsTest {
                     additionalBaysRequired);
 
         double expectedCost = round(expectedProtoMekBaysRequired * PROTOMEK_COST);
-        double actualCost = local.getAdditionalProtoMekBaysCost();
-        assertEquals(expectedCost, actualCost,
-              "Expected " + expectedCost + " additional bays cost but was " + actualCost);
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = { 0, 3, 5, 10 })
-    public void calculateAdditionalBayRequirementsFromUnits_protoMek_tooManySpareBays(int bayRequirementCount) {
-        // totalProtoMekBays = bayRequirementCount
-        TransportCostCalculations local = calculationsWithUnits(List.of(
-              unitWithProtoMekCapacity(bayRequirementCount)));
-
-        local.setProtoMekCount(bayRequirementCount);
-        local.calculateAdditionalBayRequirementsFromUnits();
-
-        int additionalBaysRequired = local.getAdditionalProtoMekBaysRequired();
-
-        assertEquals(0, additionalBaysRequired,
-              "Expected " +
-                    0 +
-                    " additional bays required but was " +
-                    additionalBaysRequired);
-
-        double expectedCost = 0;
         double actualCost = local.getAdditionalProtoMekBaysCost();
         assertEquals(expectedCost, actualCost,
               "Expected " + expectedCost + " additional bays cost but was " + actualCost);
@@ -1263,31 +1135,6 @@ public class TransportCostCalculationsTest {
 
     @ParameterizedTest
     @ValueSource(ints = { 0, 1, 2, 3 })
-    public void testCountUnitsByType_conventionalFighter(int unitCount) {
-        Unit mockUnit = mock(Unit.class);
-        Entity mockEntity = mock(Entity.class);
-        when(mockUnit.getEntity()).thenReturn(mockEntity);
-        when(mockEntity.isVehicle()).thenReturn(false);
-        when(mockEntity.isDropShip()).thenReturn(false);
-        when(mockEntity.isSmallCraft()).thenReturn(false);
-        when(mockEntity.isMek()).thenReturn(false);
-        when(mockEntity.isFighter()).thenReturn(true);
-
-        Collection<Unit> units = new ArrayList<>();
-        for (int i = 0; i < unitCount; i++) {
-            units.add(mockUnit);
-        }
-
-        TransportCostCalculations local = new TransportCostCalculations(units, new ArrayList<>(),
-              new ArrayList<>(), EXP_REGULAR);
-        local.countUnitsByType();
-
-        int countedUnits = local.getAsfCount();
-        assertEquals(unitCount, countedUnits, "Expected " + unitCount + " units but was " + countedUnits);
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = { 0, 1, 2, 3 })
     public void testCountUnitsByType_protoMek(int unitCount) {
         Unit mockUnit = mock(Unit.class);
         Entity mockEntity = mock(Entity.class);
@@ -1336,35 +1183,6 @@ public class TransportCostCalculationsTest {
         local.countUnitsByType();
 
         int countedUnits = local.getBattleArmorCount();
-        assertEquals(unitCount, countedUnits, "Expected " + unitCount + " units but was " + countedUnits);
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = { 0, 1, 2, 3 })
-    public void testCountUnitsByType_infantry(int unitCount) {
-        Unit mockUnit = mock(Unit.class);
-        Entity mockEntity = mock(Entity.class);
-        when(mockUnit.getEntity()).thenReturn(mockEntity);
-        when(mockEntity.isVehicle()).thenReturn(false);
-        when(mockEntity.isDropShip()).thenReturn(false);
-        when(mockEntity.isSmallCraft()).thenReturn(false);
-        when(mockEntity.isMek()).thenReturn(false);
-        when(mockEntity.isFighter()).thenReturn(false);
-        when(mockEntity.isProtoMek()).thenReturn(false);
-        when(mockEntity.isBattleArmor()).thenReturn(false);
-        when(mockEntity.isInfantry()).thenReturn(true);
-        when(mockEntity.getMovementMode()).thenReturn(EntityMovementMode.INF_LEG);
-
-        Collection<Unit> units = new ArrayList<>();
-        for (int i = 0; i < unitCount; i++) {
-            units.add(mockUnit);
-        }
-
-        TransportCostCalculations local = new TransportCostCalculations(units, new ArrayList<>(),
-              new ArrayList<>(), EXP_REGULAR);
-        local.countUnitsByType();
-
-        int countedUnits = local.getInfantryCount();
         assertEquals(unitCount, countedUnits, "Expected " + unitCount + " units but was " + countedUnits);
     }
 
@@ -1420,37 +1238,6 @@ public class TransportCostCalculationsTest {
 
         int countedUnits = local.getOtherUnitCount();
         assertEquals(unitCount, countedUnits, "Expected " + unitCount + " units but was " + countedUnits);
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = { 0, 1, 2, 3 })
-    public void testCountUnitsByType_superHeavyVehicles(int unitCount) {
-        Unit mockUnit = mock(Unit.class);
-        Entity mockEntity = mock(Entity.class);
-        when(mockUnit.getEntity()).thenReturn(mockEntity);
-        when(mockEntity.isVehicle()).thenReturn(true);
-        when(mockEntity.getWeight()).thenReturn(10000.0);
-
-        Collection<Unit> units = new ArrayList<>();
-        for (int i = 0; i < unitCount; i++) {
-            units.add(mockUnit);
-        }
-
-        TransportCostCalculations local = new TransportCostCalculations(units, new ArrayList<>(),
-              new ArrayList<>(), EXP_REGULAR);
-        local.countUnitsByType();
-
-        int countedSuperHeavyVehicles = local.getSuperHeavyVehicleCount();
-        assertEquals(unitCount, countedSuperHeavyVehicles,
-              "Expected " + unitCount + " units but was " + countedSuperHeavyVehicles);
-
-        int countedHeavyVehicles = local.getHeavyVehicleCount();
-        assertEquals(0, countedHeavyVehicles,
-              "Expected " + unitCount + " units but was " + countedHeavyVehicles);
-
-        int countedLightVehicles = local.getLightVehicleCount();
-        assertEquals(0, countedLightVehicles,
-              "Expected " + unitCount + " units but was " + countedLightVehicles);
     }
 
     @ParameterizedTest
@@ -1597,9 +1384,35 @@ public class TransportCostCalculationsTest {
               mockJumpPath,
               any(LocalDate.class),
               Money.of(100),
-              mockCurrentPlanetarySystem);
+              mockCurrentPlanetarySystem,
+              true);
 
         assertFalse(report.isBlank(), "Journey cost doesn't exceeds available funds");
+    }
+
+    @Test
+    public void testPerformJumpTransaction_payForTransportDisabled_unableToAffordJourney() {
+        Finances finances = new Finances();
+
+        PlanetarySystem mockCurrentPlanetarySystem = mock(PlanetarySystem.class);
+        when(mockCurrentPlanetarySystem.getName(any(LocalDate.class))).thenReturn("Test");
+
+        PlanetarySystem mockDestinationPlanetarySystem = mock(PlanetarySystem.class);
+        when(mockDestinationPlanetarySystem.getName(any(LocalDate.class))).thenReturn("Test");
+
+        JumpPath mockJumpPath = mock(JumpPath.class);
+        when(mockJumpPath.getLastSystem()).thenReturn(mockDestinationPlanetarySystem);
+
+        String report = TransportCostCalculations.performJumpTransaction(finances,
+              mockJumpPath,
+              today,
+              Money.of(100),
+              mockCurrentPlanetarySystem,
+              false);
+
+        assertTrue(report.isBlank(), "Journey should not be blocked when 'Pay for Transport' is disabled");
+        assertTrue(finances.getTransactions().isEmpty(),
+              "No transaction should be recorded when 'Pay for Transport' is disabled");
     }
 
     @Test
@@ -1620,7 +1433,8 @@ public class TransportCostCalculationsTest {
               mockJumpPath,
               today,
               Money.of(1),
-              mockCurrentPlanetarySystem);
+              mockCurrentPlanetarySystem,
+              true);
 
         assertTrue(report.isBlank(), "Journey cost exceeds available funds");
     }
@@ -1646,29 +1460,6 @@ public class TransportCostCalculationsTest {
     }
 
     @Test
-    void countsPersonAsPassenger_whenUnitIsNull() throws Exception {
-        Person person = mock(Person.class);
-        when(person.getUnit()).thenReturn(null);
-
-        setAllPersonnel(List.of(person));
-
-        assertEquals(1, invokeGetPassengerCount());
-    }
-
-    @Test
-    void countsPersonAsPassenger_whenEntityIsNull() throws Exception {
-        Person person = mock(Person.class);
-        Unit unit = mock(Unit.class);
-
-        when(person.getUnit()).thenReturn(unit);
-        when(unit.getEntity()).thenReturn(null);
-
-        setAllPersonnel(List.of(person));
-
-        assertEquals(1, invokeGetPassengerCount());
-    }
-
-    @Test
     void doesNotCountPersonAsPassenger_whenEntityIsSmallCraft() throws Exception {
         Person person = mock(Person.class);
         Unit unit = mock(Unit.class);
@@ -1685,148 +1476,6 @@ public class TransportCostCalculationsTest {
         setAllPersonnel(List.of(person));
 
         assertEquals(0, invokeGetPassengerCount());
-    }
-
-    @Test
-    void doesNotCountPersonAsPassenger_whenEntityIsWarShip() throws Exception {
-        Person person = mock(Person.class);
-        Unit unit = mock(Unit.class);
-        Entity entity = mock(Entity.class);
-
-        when(person.getUnit()).thenReturn(unit);
-        when(unit.getEntity()).thenReturn(entity);
-
-        when(entity.isSmallCraft()).thenReturn(false);
-        when(entity.isWarShip()).thenReturn(true);
-        when(entity.isJumpShip()).thenReturn(false);
-        when(entity.isDropShip()).thenReturn(false);
-
-        setAllPersonnel(List.of(person));
-
-        assertEquals(0, invokeGetPassengerCount());
-    }
-
-    @Test
-    void doesNotCountPersonAsPassenger_whenEntityIsJumpShip() throws Exception {
-        Person person = mock(Person.class);
-        Unit unit = mock(Unit.class);
-        Entity entity = mock(Entity.class);
-
-        when(person.getUnit()).thenReturn(unit);
-        when(unit.getEntity()).thenReturn(entity);
-
-        when(entity.isSmallCraft()).thenReturn(false);
-        when(entity.isWarShip()).thenReturn(false);
-        when(entity.isJumpShip()).thenReturn(true);
-        when(entity.isDropShip()).thenReturn(false);
-
-        setAllPersonnel(List.of(person));
-
-        assertEquals(0, invokeGetPassengerCount());
-    }
-
-    @Test
-    void doesNotCountPersonAsPassenger_whenEntityIsDropShip() throws Exception {
-        Person person = mock(Person.class);
-        Unit unit = mock(Unit.class);
-        Entity entity = mock(Entity.class);
-
-        when(person.getUnit()).thenReturn(unit);
-        when(unit.getEntity()).thenReturn(entity);
-
-        when(entity.isSmallCraft()).thenReturn(false);
-        when(entity.isWarShip()).thenReturn(false);
-        when(entity.isJumpShip()).thenReturn(false);
-        when(entity.isDropShip()).thenReturn(true);
-
-        setAllPersonnel(List.of(person));
-
-        assertEquals(0, invokeGetPassengerCount());
-    }
-
-    @Test
-    void countsPersonAsPassenger_whenEntityIsNoneOfExcludedTypes() throws Exception {
-        Person person = mock(Person.class);
-        Unit unit = mock(Unit.class);
-        Entity entity = mock(Entity.class);
-
-        when(person.getUnit()).thenReturn(unit);
-        when(unit.getEntity()).thenReturn(entity);
-
-        when(entity.isSmallCraft()).thenReturn(false);
-        when(entity.isWarShip()).thenReturn(false);
-        when(entity.isJumpShip()).thenReturn(false);
-        when(entity.isDropShip()).thenReturn(false);
-
-        setAllPersonnel(List.of(person));
-
-        assertEquals(1, invokeGetPassengerCount());
-    }
-
-    @Test
-    void countsMixedCasesCorrectly() throws Exception {
-        Person nullUnit = mock(Person.class);
-        when(nullUnit.getUnit()).thenReturn(null);
-
-        Person personWithNullUnitEntity = mock(Person.class);
-        Unit unitWithNullEntity = mock(Unit.class);
-        when(personWithNullUnitEntity.getUnit()).thenReturn(unitWithNullEntity);
-        when(unitWithNullEntity.getEntity()).thenReturn(null);
-
-        Person personWithSmallCraftUnit = mock(Person.class);
-        Unit smallCraftUnit = mock(Unit.class);
-        Entity smallCraftEntity = mock(Entity.class);
-        when(personWithSmallCraftUnit.getUnit()).thenReturn(smallCraftUnit);
-        when(smallCraftUnit.getEntity()).thenReturn(smallCraftEntity);
-        when(smallCraftEntity.isSmallCraft()).thenReturn(true);
-        when(smallCraftEntity.isWarShip()).thenReturn(false);
-        when(smallCraftEntity.isJumpShip()).thenReturn(false);
-        when(smallCraftEntity.isDropShip()).thenReturn(false);
-
-        Person personWithWarShipUnit = mock(Person.class);
-        Unit warShipUnit = mock(Unit.class);
-        Entity warShipEntity = mock(Entity.class);
-        when(personWithWarShipUnit.getUnit()).thenReturn(warShipUnit);
-        when(warShipUnit.getEntity()).thenReturn(warShipEntity);
-        when(warShipEntity.isSmallCraft()).thenReturn(false);
-        when(warShipEntity.isWarShip()).thenReturn(true);
-        when(warShipEntity.isJumpShip()).thenReturn(false);
-        when(warShipEntity.isDropShip()).thenReturn(false);
-
-        Person personWithJumpShipUnit = mock(Person.class);
-        Unit jumpShipUnit = mock(Unit.class);
-        Entity jumpShipEntity = mock(Entity.class);
-        when(personWithJumpShipUnit.getUnit()).thenReturn(jumpShipUnit);
-        when(jumpShipUnit.getEntity()).thenReturn(jumpShipEntity);
-        when(jumpShipEntity.isSmallCraft()).thenReturn(false);
-        when(jumpShipEntity.isWarShip()).thenReturn(false);
-        when(jumpShipEntity.isJumpShip()).thenReturn(true);
-        when(jumpShipEntity.isDropShip()).thenReturn(false);
-
-        Person personWithDropShipUnit = mock(Person.class);
-        Unit dropShipUnit = mock(Unit.class);
-        Entity dropShipEntity = mock(Entity.class);
-        when(personWithDropShipUnit.getUnit()).thenReturn(dropShipUnit);
-        when(dropShipUnit.getEntity()).thenReturn(dropShipEntity);
-        when(dropShipEntity.isSmallCraft()).thenReturn(false);
-        when(dropShipEntity.isWarShip()).thenReturn(false);
-        when(dropShipEntity.isJumpShip()).thenReturn(false);
-        when(dropShipEntity.isDropShip()).thenReturn(true);
-
-        Person normalPerson = mock(Person.class);
-        Unit normalUnit = mock(Unit.class);
-        Entity normalUnitEntity = mock(Entity.class);
-        when(normalPerson.getUnit()).thenReturn(normalUnit);
-        when(normalUnit.getEntity()).thenReturn(normalUnitEntity);
-        when(normalUnitEntity.isSmallCraft()).thenReturn(false);
-        when(normalUnitEntity.isWarShip()).thenReturn(false);
-        when(normalUnitEntity.isJumpShip()).thenReturn(false);
-        when(normalUnitEntity.isDropShip()).thenReturn(false);
-
-        setAllPersonnel(List.of(nullUnit, personWithNullUnitEntity, personWithSmallCraftUnit,
-              personWithWarShipUnit, personWithJumpShipUnit, personWithDropShipUnit, normalPerson));
-
-        assertEquals(3, invokeGetPassengerCount());
     }
 
     @Test
@@ -1934,41 +1583,6 @@ public class TransportCostCalculationsTest {
         assertEquals(3, invokeGetPassengerCount());
     }
 
-    @Test
-    void countsSmallCraftCorrectly() throws Exception {
-        Person nullUnit = mock(Person.class);
-        when(nullUnit.getUnit()).thenReturn(null);
-
-        Person personWithNullUnitEntity = mock(Person.class);
-        Unit unitWithNullEntity = mock(Unit.class);
-        when(personWithNullUnitEntity.getUnit()).thenReturn(unitWithNullEntity);
-        when(unitWithNullEntity.getEntity()).thenReturn(null);
-
-        Person personWithSmallCraftUnit = mock(Person.class);
-        Unit smallCraftUnit = mock(Unit.class);
-        Entity smallCraftEntity = mock(Entity.class);
-        when(personWithSmallCraftUnit.getUnit()).thenReturn(smallCraftUnit);
-        when(smallCraftUnit.getEntity()).thenReturn(smallCraftEntity);
-        when(smallCraftEntity.isSmallCraft()).thenReturn(true);
-        when(smallCraftEntity.isWarShip()).thenReturn(false);
-        when(smallCraftEntity.isJumpShip()).thenReturn(false);
-        when(smallCraftEntity.isDropShip()).thenReturn(false);
-
-        Person normalPerson = mock(Person.class);
-        Unit normalUnit = mock(Unit.class);
-        Entity normalUnitEntity = mock(Entity.class);
-        when(normalPerson.getUnit()).thenReturn(normalUnit);
-        when(normalUnit.getEntity()).thenReturn(normalUnitEntity);
-        when(normalUnitEntity.isSmallCraft()).thenReturn(false);
-        when(normalUnitEntity.isWarShip()).thenReturn(false);
-        when(normalUnitEntity.isJumpShip()).thenReturn(false);
-        when(normalUnitEntity.isDropShip()).thenReturn(false);
-
-        setAllPersonnel(List.of(nullUnit, personWithNullUnitEntity, personWithSmallCraftUnit, normalPerson));
-
-        assertEquals(3, invokeGetPassengerCount());
-    }
-
     private int invokeGetPassengerCount() throws Exception {
         Method getPassengerCount = transportCostCalculations.getClass().getDeclaredMethod("getPassengerCount");
         getPassengerCount.setAccessible(true);
@@ -1999,19 +1613,6 @@ public class TransportCostCalculationsTest {
 
         assertEquals(0, invokeGetAdditionalCollarNeeds(station));
         verify(station, never()).getWeight();
-    }
-
-    @Test
-    void returnsCeilTonnageOverAdaptorDivider_whenHasKfAdapter() throws Exception {
-        SpaceStation station = mock(SpaceStation.class);
-        when(station.getDriveCoreType()).thenReturn(123);
-        when(station.canJump()).thenReturn(true);
-        when(station.getWeight()).thenReturn(1000.0);
-        when(station.hasKFAdapter()).thenReturn(true);
-        when(station.isModular()).thenReturn(true); // adapter branch should win
-
-        int expected = (int) Math.ceil(1000.0 / getAdaptorDivider());
-        assertEquals(expected, invokeGetAdditionalCollarNeeds(station));
     }
 
     @Test

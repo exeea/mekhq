@@ -62,6 +62,7 @@ import mekhq.campaign.market.ForceShoppingList;
 import mekhq.campaign.parts.Part;
 import mekhq.campaign.unit.UnitOrder;
 import mekhq.campaign.work.IAcquisitionWork;
+import mekhq.campaign.work.PlanetaryAcquisitionModifiers.SearchAreaCache;
 import mekhq.gui.baseComponents.roundedComponents.RoundedJButton;
 import mekhq.gui.model.ProcurementTableModel;
 
@@ -326,6 +327,8 @@ public class ShoppingListPriorityDialog extends JDialog {
 
         private final Campaign campaign;
         private final mekhq.campaign.market.ForceShoppingList shoppingList;
+        // the options and contracts cannot change while this dialog is open
+        private final SearchAreaCache searchAreaCache;
 
         /**
          * Creates a table model backed by the supplied shopping list.
@@ -339,6 +342,7 @@ public class ShoppingListPriorityDialog extends JDialog {
         private ShoppingListTableModel(Campaign campaign, mekhq.campaign.market.ForceShoppingList shoppingList) {
             this.campaign = campaign;
             this.shoppingList = shoppingList;
+            this.searchAreaCache = new SearchAreaCache(campaign);
         }
 
         @Override
@@ -389,7 +393,7 @@ public class ShoppingListPriorityDialog extends JDialog {
                 case COL_COST -> item.getBuyCost().toAmountAndSymbolString();
                 case COL_TOTAL_COST -> item.getTotalBuyCost().toAmountAndSymbolString();
                 case COL_MODIFIERS -> ProcurementTableModel.formatModifiers(
-                      ProcurementTableModel.getAcquisitionModifiers(campaign, item));
+                      ProcurementTableModel.getAcquisitionModifiers(campaign, searchAreaCache, item));
                 case COL_NEXT -> {
                     final int days = item.getDaysToWait();
 

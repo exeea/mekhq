@@ -32,7 +32,6 @@
  */
 package mekhq.gui;
 
-import static mekhq.MHQConstants.LAUNCHER_NEW_PLAYER_QUICKSTART_PATH;
 import static mekhq.utilities.MHQInternationalization.getFormattedText;
 import static mekhq.utilities.MHQInternationalization.getText;
 
@@ -63,6 +62,7 @@ import mekhq.MHQConstants;
 import mekhq.MekHQ;
 import mekhq.Utilities;
 import mekhq.campaign.Campaign;
+import mekhq.campaign.NewPlayerQuickstart;
 import mekhq.gui.dialog.DataLoadingDialog;
 import mekhq.gui.dialog.MHQOptionsTreeDialog;
 import mekhq.gui.dialog.NewPlayerQuickstartDialog;
@@ -93,7 +93,6 @@ public final class MHQStartScreen extends StartScreenContent {
     private final MekHQ app;
     /** Hidden; owns the forms the menu opens, which the start window keeps above itself. */
     private final JFrame anchor;
-    private final File quickstartFile = new File(LAUNCHER_NEW_PLAYER_QUICKSTART_PATH);
     private volatile @Nullable File lastSave;
     /** The campaign to continue, looked for on a thread of its own as the screen shows; holds null when there is none. */
     private final CompletableFuture<File> lastSaveFound = new CompletableFuture<>();
@@ -225,9 +224,7 @@ public final class MHQStartScreen extends StartScreenContent {
         menu.add(new Button(getText("btnNewCampaign.text"), save == null ? Emphasis.PRIMARY : Emphasis.SECONDARY,
               () -> startCampaign(null)));
         menu.add(new Button(getText("btnLoadCampaign.text"), Emphasis.SECONDARY, this::loadCampaign));
-        if (quickstartFile.isFile()) {
-            menu.add(new Button(getText("StartScreen.quickstart"), Emphasis.SECONDARY, this::quickstart));
-        }
+        menu.add(new Button(getText("StartScreen.quickstart"), Emphasis.SECONDARY, this::quickstart));
         menu.add(new Button(getText("StartScreen.hq"), save == null ? getText("StartScreen.hqPick") : saveTitle(save
               .getName()), Emphasis.SECONDARY, () -> openHub(save)));
         menu.add(new Button(getText("StartScreen.hqNew"), Emphasis.SECONDARY, this::newInHub));
@@ -300,10 +297,20 @@ public final class MHQStartScreen extends StartScreenContent {
         }
     }
 
+    /**
+     * EDT: builds a fresh New Player Quickstart campaign over the start screen, which then gives way to the campaign's
+     * window where the player is welcomed; the screen stays when building fails.
+     */
     private void quickstart() {
-        if (!loading && !new NewPlayerQuickstartDialog(anchor).wasCanceled()) {
-            startCampaign(quickstartFile);
+        if (loading || new NewPlayerQuickstartDialog(anchor).wasCanceled()) {
+            return;
         }
+        loading = true;
+        DataLoadingDialog.newPlayerQuickstart(anchor, app, whenLoaded(campaign -> GpuStartWindow.uninstall(() -> {
+            anchor.dispose();
+            app.activateCampaign(campaign);
+            NewPlayerQuickstart.welcome(campaign);
+        }))).setVisible(true);
     }
 
     /**
@@ -342,12 +349,17 @@ public final class MHQStartScreen extends StartScreenContent {
             return;
         }
         loading = true;
-        new DataLoadingDialog(anchor, app, file, false, campaign -> {
+        new DataLoadingDialog(anchor, app, file, false, whenLoaded(loaded)).setVisible(true);
+    }
+
+    /** Hands a campaign that has loaded to {@code loaded}; when loading failed, the menu works again. */
+    private Consumer<Campaign> whenLoaded(Consumer<Campaign> loaded) {
+        return campaign -> {
             if (campaign == null) {
                 loading = false;
                 return;
             }
             loaded.accept(campaign);
-        }).setVisible(true);
+        };
     }
 }

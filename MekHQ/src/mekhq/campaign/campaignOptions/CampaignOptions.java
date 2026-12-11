@@ -114,23 +114,21 @@ public class CampaignOptions {
         for (final PartRepairType type : PartRepairType.getMRMSValidTypes()) {
             get(CampaignOption.MRMS_OPTIONS).add(new MRMSOption(type));
         }
+        // Regressed tech and F industry or output have no modifier: those worlds supply nothing (Planet#getAcquisitionMods)
         get(CampaignOption.PLANET_TECH_ACQUISITION_BONUS).put(PlanetarySophistication.ADVANCED, -2); // TODO: needs to be verified
         get(CampaignOption.PLANET_TECH_ACQUISITION_BONUS).put(PlanetarySophistication.A, -1);
         get(CampaignOption.PLANET_TECH_ACQUISITION_BONUS).put(PlanetarySophistication.B, 0);
         get(CampaignOption.PLANET_TECH_ACQUISITION_BONUS).put(PlanetarySophistication.C, 1);
         get(CampaignOption.PLANET_TECH_ACQUISITION_BONUS).put(PlanetarySophistication.D, 2);
         get(CampaignOption.PLANET_TECH_ACQUISITION_BONUS).put(PlanetarySophistication.F, 8);
-        get(CampaignOption.PLANET_TECH_ACQUISITION_BONUS).put(PlanetarySophistication.REGRESSED, 16); // TODO: needs to be verified
         get(CampaignOption.PLANET_INDUSTRY_ACQUISITION_BONUS).put(PlanetaryRating.A, 0);
         get(CampaignOption.PLANET_INDUSTRY_ACQUISITION_BONUS).put(PlanetaryRating.B, 0);
         get(CampaignOption.PLANET_INDUSTRY_ACQUISITION_BONUS).put(PlanetaryRating.C, 0);
         get(CampaignOption.PLANET_INDUSTRY_ACQUISITION_BONUS).put(PlanetaryRating.D, 0);
-        get(CampaignOption.PLANET_INDUSTRY_ACQUISITION_BONUS).put(PlanetaryRating.F, 0);
         get(CampaignOption.PLANET_OUTPUT_ACQUISITION_BONUS).put(PlanetaryRating.A, -1);
         get(CampaignOption.PLANET_OUTPUT_ACQUISITION_BONUS).put(PlanetaryRating.B, 0);
         get(CampaignOption.PLANET_OUTPUT_ACQUISITION_BONUS).put(PlanetaryRating.C, 1);
         get(CampaignOption.PLANET_OUTPUT_ACQUISITION_BONUS).put(PlanetaryRating.D, 2);
-        get(CampaignOption.PLANET_OUTPUT_ACQUISITION_BONUS).put(PlanetaryRating.F, 8);
         set(CampaignOption.USE_AMMO_BY_TYPE, false);
         set(CampaignOption.USE_ADVANCED_MEDICAL, false);
         get(CampaignOption.SALARY_XP_MULTIPLIERS).put(SkillLevel.NONE, 0.5);
@@ -309,6 +307,19 @@ public class CampaignOptions {
      */
     public boolean isUseAdvancedMedical() {
         return get(CampaignOption.USE_ADVANCED_MEDICAL) || get(CampaignOption.USE_ALTERNATIVE_ADVANCED_MEDICAL);
+    }
+
+    /**
+     * Checks whether a character's Talent should change their XP costs.
+     *
+     * <p>Talent only affects XP costs when both <b>Assign Random Talent</b> and <b>Talent Influences XP Costs</b>
+     * are enabled. Without Random Talent, Talent scores are hidden, so they should not quietly change what players
+     * pay.</p>
+     *
+     * @return {@code true} if Talent-based XP cost multipliers should be applied, {@code false} otherwise
+     */
+    public boolean isUseTalentXpCostMultiplier() {
+        return get(CampaignOption.USE_RANDOM_TALENT) && get(CampaignOption.USE_REASONING_XP_MULTIPLIER);
     }
 
     // endregion Medical
@@ -558,13 +569,6 @@ public class CampaignOptions {
     }
 
     /**
-     * Checks whether tracking faction standing is enabled and if the use of faction standing command circuits are
-     * active.
-     *
-     * @return {@code true} if both faction standing tracking and faction standing command circuit usage are enabled;
-     *       {@code false} otherwise.
-     */
-    /**
      * Hot Spots upkeep replaces unit maintenance, so maintenance is never charged alongside it, whatever its own option
      * says. The options dialog already prevents combining them; this also covers presets and hand-edited saves.
      *
@@ -647,6 +651,13 @@ public class CampaignOptions {
         return get(CampaignOption.PAY_FOR_PEACETIME_FUEL) && !get(CampaignOption.PAY_FOR_HOT_SPOTS_UPKEEP);
     }
 
+    /**
+     * Checks whether tracking faction standing is enabled and if the use of faction standing command circuits are
+     * active.
+     *
+     * @return {@code true} if both faction standing tracking and faction standing command circuit usage are enabled;
+     *       {@code false} otherwise.
+     */
     public boolean isUseFactionStandingCommandCircuitSafe() {
         return get(CampaignOption.TRACK_FACTION_STANDING) && get(CampaignOption.USE_FACTION_STANDING_COMMAND_CIRCUIT);
     }
@@ -797,8 +808,13 @@ public class CampaignOptions {
         boolean useNPCArmorKits = get(CampaignOption.NPC_FACTION_ARMOR_KITS);
         boolean useMekWarriorArmorKit = !get(CampaignOption.MEKWARRIOR_DEFAULT_KIT).equals(ArmorKitCatalog.DEFAULT_ARMOR_KIT_NAME);
         boolean useVehicleArmorKit = !get(CampaignOption.VEHICLE_CREW_DEFAULT_KIT).equals(ArmorKitCatalog.DEFAULT_ARMOR_KIT_NAME);
+        boolean useSpaceCrewArmorKit = !get(CampaignOption.SPACE_CREW_DEFAULT_KIT).equals(ArmorKitCatalog.DEFAULT_ARMOR_KIT_NAME);
         boolean useAeroArmorKit = !get(CampaignOption.AIRCRAFT_DEFAULT_KIT).equals(ArmorKitCatalog.DEFAULT_ARMOR_KIT_NAME);
         gameOptions.getOption(RPG_COMBAT_SUITS)
-              .setValue(useNPCArmorKits || useMekWarriorArmorKit || useVehicleArmorKit || useAeroArmorKit);
+              .setValue(useNPCArmorKits
+                              || useMekWarriorArmorKit
+                              || useVehicleArmorKit
+                              || useSpaceCrewArmorKit
+                              || useAeroArmorKit);
     }
 }

@@ -48,6 +48,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import mekhq.campaign.base.PlayerBase;
 import mekhq.campaign.campaignOptions.CampaignOption;
 import mekhq.campaign.campaignOptions.CampaignOptions;
 import mekhq.campaign.force.PlayerForce;
@@ -55,6 +56,7 @@ import mekhq.campaign.personnel.Person;
 import mekhq.campaign.personnel.enums.PersonnelRole;
 import mekhq.campaign.personnel.skills.Skill;
 import mekhq.campaign.randomEvents.prisoners.PrisonerStatus;
+import mekhq.campaign.universe.PlanetarySystem;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -68,6 +70,7 @@ class OptimizeInfirmaryAssignmentsTest {
 
     private Campaign campaign;
     private ForceHumanResources humanResources;
+    private PlayerForce playerForce;
     private int healingWaitingPeriod;
 
     @BeforeEach
@@ -79,7 +82,7 @@ class OptimizeInfirmaryAssignmentsTest {
         when(campaign.getCampaignOptions()).thenReturn(campaignOptions);
         when(campaign.getLocalDate()).thenReturn(TODAY);
         when(campaign.isOnContractAndPlanetside()).thenReturn(false);
-        PlayerForce playerForce = mock(PlayerForce.class);
+        playerForce = mock(PlayerForce.class);
         when(campaign.getPlayerForce()).thenReturn(playerForce);
         humanResources = mock(ForceHumanResources.class);
         when(playerForce.getHumanResources()).thenReturn(humanResources);
@@ -159,6 +162,70 @@ class OptimizeInfirmaryAssignmentsTest {
         UUID injuredSurgeonId = injuredSurgeon.getId();
         verify(injuredSurgeon, never()).setDoctorId(injuredSurgeonId, healingWaitingPeriod);
         verify(minorPatient).setDoctorId(injuredSurgeonId, healingWaitingPeriod);
+    }
+
+    @Test
+    void aPatientIsOnlyGivenADoctorAtTheirOwnPlace() {
+        PlayerBase base = new PlayerBase(new FixedLocation(mock(PlanetarySystem.class)));
+        Person surgeonAtTheBase = doctor(3, EXP_VETERAN);
+        when(surgeonAtTheBase.getLocationNode()).thenReturn(base.getBasePersonnel().getLocationNode());
+        Person surgeonWithTheMainForce = doctor(1, EXP_REGULAR);
+        Person severePatient = patient(5);
+        Person minorPatient = patient(1);
+        setUpInfirmary(List.of(surgeonAtTheBase, surgeonWithTheMainForce), List.of(minorPatient, severePatient));
+
+        new OptimizeInfirmaryAssignments(campaign);
+
+        // The better surgeon is at a base, so the most injured patient goes to the one with the main force
+        UUID surgeonAtTheBaseId = surgeonAtTheBase.getId();
+        verify(severePatient).setDoctorId(surgeonWithTheMainForce.getId(), healingWaitingPeriod);
+        verify(severePatient, never()).setDoctorId(surgeonAtTheBaseId, healingWaitingPeriod);
+        verify(minorPatient, never()).setDoctorId(surgeonAtTheBaseId, healingWaitingPeriod);
+    }
+
+    @Test
+    void patientsAtABaseDoNotTakeUpTheMashTheatres() {
+        PlayerBase base = new PlayerBase(new FixedLocation(mock(PlanetarySystem.class)));
+        Person surgeonAtTheBase = doctor(3, EXP_VETERAN);
+        when(surgeonAtTheBase.getLocationNode()).thenReturn(base.getBasePersonnel().getLocationNode());
+        Person surgeonWithTheMainForce = doctor(1, EXP_REGULAR);
+        Person patientAtTheBase = patient(5);
+        when(patientAtTheBase.getLocationNode()).thenReturn(base.getBasePersonnel().getLocationNode());
+        Person patientWithTheMainForce = patient(1);
+        setUpInfirmary(List.of(surgeonAtTheBase, surgeonWithTheMainForce),
+              List.of(patientWithTheMainForce, patientAtTheBase));
+        onContractWithMashTheatresFor(1);
+
+        new OptimizeInfirmaryAssignments(campaign);
+
+        verify(patientAtTheBase).setDoctorId(surgeonAtTheBase.getId(), healingWaitingPeriod);
+        verify(patientWithTheMainForce).setDoctorId(surgeonWithTheMainForce.getId(), healingWaitingPeriod);
+    }
+
+    @Test
+    void fullMashTheatresDoNotTurnAwayAPatientAtABase() {
+        PlayerBase base = new PlayerBase(new FixedLocation(mock(PlanetarySystem.class)));
+        Person surgeonAtTheBase = doctor(1, EXP_REGULAR);
+        when(surgeonAtTheBase.getLocationNode()).thenReturn(base.getBasePersonnel().getLocationNode());
+        Person surgeonWithTheMainForce = doctor(3, EXP_VETERAN);
+        Person patientWithTheMainForce = patient(5);
+        Person patientAtTheBase = patient(1);
+        when(patientAtTheBase.getLocationNode()).thenReturn(base.getBasePersonnel().getLocationNode());
+        setUpInfirmary(List.of(surgeonAtTheBase, surgeonWithTheMainForce),
+              List.of(patientAtTheBase, patientWithTheMainForce));
+        onContractWithMashTheatresFor(1);
+
+        new OptimizeInfirmaryAssignments(campaign);
+
+        // The main force's patient fills its only theatre, which the base's patient never needed
+        verify(patientWithTheMainForce).setDoctorId(surgeonWithTheMainForce.getId(), healingWaitingPeriod);
+        verify(patientAtTheBase).setDoctorId(surgeonAtTheBase.getId(), healingWaitingPeriod);
+    }
+
+    private void onContractWithMashTheatresFor(int patients) {
+        campaign.getCampaignOptions().set(CampaignOption.USE_MASH_THEATRES, true);
+        when(campaign.isOnContractAndPlanetside()).thenReturn(true);
+        when(playerForce.calculateMASHTheaterCapacity(campaign)).thenReturn(patients);
     }
 
     private void setUpInfirmary(List<Person> doctors, List<Person> patients) {

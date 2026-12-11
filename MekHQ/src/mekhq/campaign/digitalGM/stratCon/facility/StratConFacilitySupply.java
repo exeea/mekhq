@@ -37,7 +37,6 @@ import static mekhq.utilities.MHQInternationalization.getFormattedTextAt;
 import static mekhq.utilities.MHQInternationalization.getTextAt;
 
 import java.time.LocalDate;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -48,7 +47,6 @@ import java.util.Set;
 
 import jakarta.annotation.Nullable;
 import megamek.common.compute.Compute;
-import megamek.logging.MMLogger;
 import mekhq.campaign.Campaign;
 import mekhq.campaign.campaignOptions.CampaignOption;
 import mekhq.campaign.campaignOptions.CampaignOptions;
@@ -60,14 +58,12 @@ import mekhq.campaign.digitalGM.stratCon.pointOfInterest.StratConPointOfInterest
 import mekhq.campaign.digitalGM.stratCon.pointOfInterest.StratConPointOfInterestDefinition;
 import mekhq.campaign.digitalGM.stratCon.pointOfInterest.StratConPointOfInterestDefinitions;
 import mekhq.campaign.digitalGM.stratCon.pointOfInterest.StratConPointOfInterestPlacer;
-import mekhq.campaign.digitalGM.stratCon.pointOfInterest.StratConPointOfInterestRules;
 import mekhq.campaign.digitalGM.stratCon.pointOfInterest.StratConSupplyInterdictionBehavior;
 import mekhq.campaign.digitalGM.stratCon.sectorGeneration.StratConHexGeometry;
 import mekhq.campaign.digitalGM.stratCon.sectorGeneration.StratConPathfinder;
 import mekhq.campaign.digitalGM.stratCon.sectorGeneration.StratConPathfinder.Pathing;
 import mekhq.campaign.digitalGM.stratCon.sectorGeneration.StratConPathfinder.StepCost;
 import mekhq.campaign.digitalGM.stratCon.sectorGeneration.StratConRoadPlacer;
-import mekhq.campaign.mission.contract.AbstractContract;
 import mekhq.campaign.mission.scenarios.ScenarioForceTemplate.ForceAlignment;
 import mekhq.gui.baseComponents.immersiveDialogs.ImmersiveDialogSimple;
 
@@ -75,11 +71,12 @@ import mekhq.gui.baseComponents.immersiveDialogs.ImmersiveDialogSimple;
  * Supply lines: the routes that keep each side's facilities supplied.
  *
  * <p>Each side has a supply network on each sector (see {@link StratConSupplyNetwork}): a route from every one of its
- * facilities back to a source of its supply. Its sources are its Comms Centers, Bases of Operations and Space Ports,
- * and every road that leaves the sector. Routes are laid by the same search that lays the roads, at the costs of
+ * facilities back to a source of its supply. Its sources are its Supply Depots, Bases of Operations and Space Ports on
+ * the map; no supply comes in from beyond the sector. Routes are laid by the same search that lays the roads, at the
+ * costs of
  * {@link StratConRoadPlacer#supplyRouteCost}: they keep to the roads where those serve and strike out across country
- * where they don't, but never pass through a facility the other side holds. Each of a side's Supply Depots on its
- * network also links that side's facilities within {@value #DEPOT_RANGE} hexes straight to itself, without a road.</p>
+ * where they don't, but never pass through a facility the other side holds. Each of a side's Supply Depots also links
+ * that side's facilities within {@value #DEPOT_RANGE} hexes straight to itself, without a road.</p>
  *
  * <p>Routes are laid once and kept. A facility that turns up, or changes sides, is joined to its side's network by the
  * cheapest way there. A facility taken by the other side, or a source that is lost, sends every route that ran through
@@ -89,22 +86,22 @@ import mekhq.gui.baseComponents.immersiveDialogs.ImmersiveDialogSimple;
  *
  * <p>A facility whose route reaches a source unblocked is Connected. One whose route is blocked, or that has no route
  * at all, is Cut: it gets no monthly upkeep, and loses a condition step at the start of each month. When the player's
- * side has facilities in a sector but no source there at all - every road out runs through ground the enemy holds,
- * and neither the player nor the employer holds a source facility - all of them are cut off, and the player is told
- * why (see {@link #isPlayerSideWithoutSupply}).</p>
+ * side has facilities in a sector but no source there at all - neither the player nor the employer holds a Supply
+ * Depot, Base of Operations or Space Port there - all of them are cut off, and the player is told why (see
+ * {@link #isPlayerSideWithoutSupply}). So that no side starts a contract that way, a side with facilities but no
+ * source in a sector is given one when the contract is accepted (see
+ * {@code StratConContractInitializer#addMissingSupplySources}).</p>
  *
- * <p>The enemy also sends Supply Interdictions against the player's routes, as often as it sends engineers to build
- * outposts (see {@link #processSupplyInterdictions}).</p>
+ * <p>The enemy also sends Supply Interdictions against the player's routes, as one of its attacks on the player's
+ * side's facilities (see {@link StratConFacilityAttacks}).</p>
  *
- * <p>Supply lines apply only with the improved sector generator, and only while the "Supply Lines" option is on. A
- * sector with no roads has none either.</p>
+ * <p>Supply lines apply only with the improved sector generator, and only while the "Supply Lines" option is on.
+ * They are laid in every sector, roads or no roads: roads only make them cheaper to lay.</p>
  *
  * @author Illiani
  * @since 0.51.01
  */
 public final class StratConFacilitySupply {
-    private static final MMLogger LOGGER = MMLogger.create(StratConFacilitySupply.class);
-
     static final String RESOURCE_BUNDLE = StratConEnemyFacilityActivity.RESOURCE_BUNDLE;
 
     /**
@@ -127,8 +124,6 @@ public final class StratConFacilitySupply {
      * @since 0.51.01
      */
     public enum SupplyStatus {
-        /** The sector has no roads, so no supply lines: there is nothing to show. */
-        NONE,
         /** The facility's route to a source is blocked, or it has none. */
         CUT,
         /** The facility is a source of its side's supply, so it is never cut off. */
@@ -141,17 +136,14 @@ public final class StratConFacilitySupply {
      * @param track  the sector
      * @param coords a facility's hex
      *
-     * @return the facility's standing on its side's supply lines: {@link SupplyStatus#NONE} in a sector with no roads,
-     *       which has no supply lines; otherwise cut off, a source of its side's supply, or connected, in that order.
-     *       Does not check whether supply lines are in use; see {@link #isSupplyLinesActive}.
+     * @return the facility's standing on its side's supply lines: cut off, a source of its side's supply, or
+     *       connected, in that order. Does not check whether supply lines are in use; see
+     *       {@link #isSupplyLinesActive}.
      *
      * @author Illiani
      * @since 0.51.01
      */
     public static SupplyStatus getSupplyStatus(StratConTrackState track, StratConCoords coords) {
-        if (track.getRoads().isEmpty()) {
-            return SupplyStatus.NONE;
-        }
         if (isCutOff(track, coords)) {
             return SupplyStatus.CUT;
         }
@@ -186,7 +178,7 @@ public final class StratConFacilitySupply {
      * @since 0.51.01
      */
     static boolean isSupplySource(FacilityType facilityType) {
-        return (facilityType == FacilityType.CommandCenter)
+        return (facilityType == FacilityType.SupplyDepot)
                      || (facilityType == FacilityType.BaseOfOperations)
                      || (facilityType == FacilityType.SpacePort);
     }
@@ -236,7 +228,7 @@ public final class StratConFacilitySupply {
      *     <li>every facility of the side left without a route is joined to the network, if a way can be found.</li>
      * </ul>
      *
-     * <p>Cuts are left alone: they block a route without changing it. A sector with no roads keeps no routes.</p>
+     * <p>Cuts are left alone: they block a route without changing it.</p>
      *
      * @param track the sector
      *
@@ -250,11 +242,6 @@ public final class StratConFacilitySupply {
 
     private static void reconcileNetwork(StratConTrackState track, boolean isPlayerSide) {
         StratConSupplyNetwork network = track.getSupplyNetwork(isPlayerSide);
-        if (track.getRoads().isEmpty()) {
-            network.clear();
-            return;
-        }
-
         network.replaceRoots(getSourceHexes(track, isPlayerSide));
         // What the other side now holds is lost to this one for good, so the routes through it are laid again.
         network.removeHexes(coords -> isHeldByOtherSide(track, coords, isPlayerSide));
@@ -265,15 +252,10 @@ public final class StratConFacilitySupply {
     }
 
     /**
-     * @return the hexes a side's supply starts from: its sources, and every road exit the other side doesn't hold
+     * @return the hexes a side's supply starts from: those of its Supply Depots, Bases of Operations and Space Ports
      */
     private static Set<StratConCoords> getSourceHexes(StratConTrackState track, boolean isPlayerSide) {
         Set<StratConCoords> sources = new HashSet<>();
-        for (StratConCoords roadExit : track.getRoadExits()) {
-            if (!isHeldByOtherSide(track, roadExit, isPlayerSide)) {
-                sources.add(roadExit);
-            }
-        }
         for (Map.Entry<StratConCoords, StratConFacility> entry : track.getFacilities().entrySet()) {
             StratConFacility facility = entry.getValue();
             if (isOnSide(facility, isPlayerSide)
@@ -293,6 +275,74 @@ public final class StratConFacilitySupply {
             }
         }
         return facilityHexes;
+    }
+
+    /**
+     * The facilities in a sector that no route joins to a source of their side's supply. Unlike
+     * {@link #updateCutOffFacilities}, this takes no account of cuts and Supply Interdictions, which block a route
+     * without removing it. Reads the routes as they stand.
+     *
+     * @param track the sector
+     *
+     * @return the hexes of those facilities, on either side
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    public static List<StratConCoords> getUnroutedFacilityHexes(StratConTrackState track) {
+        List<StratConCoords> unrouted = new ArrayList<>();
+        for (boolean isPlayerSide : new boolean[] { true, false }) {
+            StratConSupplyNetwork network = track.getSupplyNetwork(isPlayerSide);
+            for (StratConCoords facilityHex : getFacilityHexes(track, isPlayerSide)) {
+                if (!network.isRouted(facilityHex)) {
+                    unrouted.add(facilityHex);
+                }
+            }
+        }
+        return unrouted;
+    }
+
+    /**
+     * The hexes where a facility of a side could be joined to that side's supply routes as they stand: those a route
+     * could be laid to, and those within reach of one of its Supply Depots. Hexes on the other side's supply routes are
+     * left out, since a facility there would block them. Does not check whether a hex is free.
+     *
+     * @param track        the sector
+     * @param isPlayerSide {@code true} for the player's side, {@code false} for the enemy's
+     *
+     * @return the hexes; empty if the side has no source of supply in the sector
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    public static Set<StratConCoords> getSuppliableHexes(StratConTrackState track, boolean isPlayerSide) {
+        StepCost stepCost = StratConRoadPlacer.supplyRouteCost(track,
+              coords -> isHeldByOtherSide(track, coords, isPlayerSide));
+        Pathing pathing = StratConPathfinder.pathfind(track,
+              track.getSupplyNetwork(isPlayerSide).hexes(),
+              stepCost);
+
+        Set<StratConCoords> suppliableHexes = new LinkedHashSet<>(pathing.distance().keySet());
+        for (StratConCoords facilityHex : getFacilityHexes(track, isPlayerSide)) {
+            if (isRoutedSupplyDepot(track, facilityHex, isPlayerSide)) {
+                suppliableHexes.addAll(StratConHexGeometry.withinRadius(track, facilityHex, DEPOT_RANGE));
+            }
+        }
+        suppliableHexes.removeIf(coords -> isOnSupplyNetwork(track, coords, !isPlayerSide));
+        return suppliableHexes;
+    }
+
+    /**
+     * @return {@code true} if the hex holds one of the side's Supply Depots, on the side's network
+     */
+    private static boolean isRoutedSupplyDepot(StratConTrackState track, StratConCoords coords,
+          boolean isPlayerSide) {
+        StratConFacility facility = track.getFacility(coords);
+        return (facility != null)
+                     && isOnSide(facility, isPlayerSide)
+                     && !facility.isDefinitionMissing()
+                     && (facility.getFacilityType() == FacilityType.SupplyDepot)
+                     && track.getSupplyNetwork(isPlayerSide).isRouted(coords);
     }
 
     /**
@@ -347,13 +397,8 @@ public final class StratConFacilitySupply {
         boolean isLinked = true;
         while (isLinked && !unrouted.isEmpty()) {
             isLinked = false;
-            for (Map.Entry<StratConCoords, StratConFacility> entry : track.getFacilities().entrySet()) {
-                StratConFacility depot = entry.getValue();
-                StratConCoords depotCoords = entry.getKey();
-                if (!isOnSide(depot, isPlayerSide)
-                          || depot.isDefinitionMissing()
-                          || (depot.getFacilityType() != FacilityType.SupplyDepot)
-                          || !network.isRouted(depotCoords)) {
+            for (StratConCoords depotCoords : track.getFacilities().keySet()) {
+                if (!isRoutedSupplyDepot(track, depotCoords, isPlayerSide)) {
                     continue;
                 }
 
@@ -374,17 +419,13 @@ public final class StratConFacilitySupply {
      *
      * @param track the sector
      *
-     * @return the hexes of the facilities that are cut off; empty for a sector with no roads
+     * @return the hexes of the facilities that are cut off
      *
      * @author Illiani
      * @since 0.51.01
      */
     public static Set<StratConCoords> updateCutOffFacilities(StratConTrackState track) {
         Set<StratConCoords> cutOff = new HashSet<>();
-        if (track.getRoads().isEmpty()) {
-            return cutOff;
-        }
-
         for (Map.Entry<StratConCoords, StratConFacility> entry : track.getFacilities().entrySet()) {
             StratConFacility facility = entry.getValue();
             boolean isPlayerSide;
@@ -540,85 +581,19 @@ public final class StratConFacilitySupply {
     }
 
     /**
-     * The contract-level daily step for enemy Supply Interdictions: schedules the next month's once the last month's
-     * schedule runs out - as many as the enemy sends engineers (see
-     * {@link StratConEnemyFacilityActivity#getMonthlyEngineerCount}) - and places those due today across the player's
-     * supply routes in a random sector. One that finds no route to sit on is dropped. None are sent while supply lines
-     * are out of use or the enemy is idle, and none are placed against a routed enemy.
+     * Places a Supply Interdiction across one of the player's supply routes, in a random sector that has one to sit on.
+     * Called when the enemy's facility attack for the day is a Supply Interdiction (see
+     * {@link StratConFacilityAttacks}).
      *
-     * @param campaign      the current campaign
-     * @param contract      the contract
      * @param campaignState the contract's StratCon campaign state
+     * @param today         the current campaign date, from which its lifespan is counted
+     *
+     * @return the placed Supply Interdiction, or {@code null} if no sector had a route to interdict
      *
      * @author Illiani
      * @since 0.51.01
      */
-    public static void processSupplyInterdictions(Campaign campaign, AbstractContract contract,
-          StratConCampaignState campaignState) {
-        List<LocalDate> interdictionDates = campaignState.getSupplyInterdictionDates();
-        // Anything scheduled before supply lines were turned off, or the enemy turned idle, is called off.
-        if (!isSupplyLinesActive(campaign) || (StratConEnemyFacilityActivity.getActivity(campaign) <= 0)) {
-            interdictionDates.clear();
-            return;
-        }
-
-        LocalDate today = campaign.getLocalDate();
-        LocalDate scheduledUntil = campaignState.getSupplyInterdictionsScheduledUntil();
-        if ((scheduledUntil == null) || !today.isBefore(scheduledUntil)) {
-            scheduleSupplyInterdictions(campaign, contract, campaignState, today);
-        }
-
-        int dueCount = 0;
-        for (LocalDate interdictionDate : interdictionDates) {
-            if (!interdictionDate.isAfter(today)) {
-                dueCount++;
-            }
-        }
-        if (dueCount == 0) {
-            return;
-        }
-        interdictionDates.removeIf(interdictionDate -> !interdictionDate.isAfter(today));
-
-        // The enemy is in no state to raid while routed.
-        if (contract.getMoraleLevel().isRouted()) {
-            return;
-        }
-
-        List<StratConPointOfInterest> placed = new ArrayList<>();
-        for (int interdiction = 0; interdiction < dueCount; interdiction++) {
-            StratConPointOfInterest pointOfInterest = placeSupplyInterdiction(campaignState, today);
-            if (pointOfInterest == null) {
-                LOGGER.info("No sector of contract {} had a supply route to interdict.", contract.getName());
-            } else {
-                placed.add(pointOfInterest);
-            }
-        }
-        StratConPointOfInterestRules.announceNewPointsOfInterest(campaign, contract, placed);
-    }
-
-    private static void scheduleSupplyInterdictions(Campaign campaign, AbstractContract contract,
-          StratConCampaignState campaignState, LocalDate today) {
-        LocalDate monthEnd = today.plusMonths(1);
-        campaignState.setSupplyInterdictionsScheduledUntil(monthEnd);
-
-        LocalDate contractEnd = contract.getEndingDate();
-        if ((contractEnd != null) && contractEnd.isBefore(monthEnd)) {
-            monthEnd = contractEnd;
-        }
-        int dayCount = (int) ChronoUnit.DAYS.between(today, monthEnd);
-        if (dayCount <= 0) {
-            return;
-        }
-
-        int interdictionCount = StratConEnemyFacilityActivity.getMonthlyEngineerCount(contract.getScale(),
-              campaign.getCampaignOptions().get(CampaignOption.USE_CHAOS_SCALE_SUPPORT_POINT_CONVERSION),
-              StratConEnemyFacilityActivity.getActivity(campaign));
-        for (int interdiction = 0; interdiction < interdictionCount; interdiction++) {
-            campaignState.getSupplyInterdictionDates().add(today.plusDays(Compute.randomInt(dayCount)));
-        }
-    }
-
-    private static @Nullable StratConPointOfInterest placeSupplyInterdiction(StratConCampaignState campaignState,
+    static @Nullable StratConPointOfInterest placeSupplyInterdiction(StratConCampaignState campaignState,
           LocalDate today) {
         StratConPointOfInterestDefinition definition = StratConPointOfInterestDefinitions.getDefinition(
               StratConSupplyInterdictionBehavior.TYPE_ID);
@@ -680,17 +655,68 @@ public final class StratConFacilitySupply {
      * @param track the sector
      *
      * @return {@code true} if the player's side has facilities in the sector but nowhere for its supply to start from:
-     *       no Comms Center, Base of Operations or Space Port of its own, and no road out of the sector the enemy
-     *       doesn't hold. Every one of those facilities is then cut off. A sector with no roads has no supply lines,
-     *       so it never counts.
+     *       no Supply Depot, Base of Operations or Space Port of its own. Every one of those facilities is then cut off.
      *
      * @author Illiani
      * @since 0.51.01
      */
     static boolean isPlayerSideWithoutSupply(StratConTrackState track) {
-        return !track.getRoads().isEmpty()
-                     && getSourceHexes(track, true).isEmpty()
-                     && !getFacilityHexes(track, true).isEmpty();
+        return isSideWithoutSource(track, true);
+    }
+
+    /**
+     * @param track        the sector
+     * @param isPlayerSide {@code true} for the player's side, {@code false} for the enemy's
+     *
+     * @return {@code true} if the side has facilities in the sector but no Supply Depot, Base of Operations or Space
+     *       Port there for their supply to start from, so every one of them is cut off. A side with no facilities in
+     *       the sector has no need of a source, so it never counts.
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    public static boolean isSideWithoutSource(StratConTrackState track, boolean isPlayerSide) {
+        return !hasSource(track, isPlayerSide) && !getFacilityHexes(track, isPlayerSide).isEmpty();
+    }
+
+    /**
+     * @param track        the sector
+     * @param isPlayerSide {@code true} for the player's side, {@code false} for the enemy's
+     *
+     * @return {@code true} if the side holds a Supply Depot, Base of Operations or Space Port in the sector
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    public static boolean hasSource(StratConTrackState track, boolean isPlayerSide) {
+        return !getSourceHexes(track, isPlayerSide).isEmpty();
+    }
+
+    /**
+     * @param track        the sector
+     * @param isPlayerSide {@code true} for the player's side, {@code false} for the enemy's
+     *
+     * @return the free hexes a source of the side's supply could stand on and still reach every one of the side's
+     *       facilities in the sector it can: every hex a supply route could be laid to from those facilities, less
+     *       those holding a facility. Empty if the side has no facilities in the sector. Does not check for other
+     *       occupants.
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    public static Set<StratConCoords> getSourceCandidateHexes(StratConTrackState track, boolean isPlayerSide) {
+        List<StratConCoords> facilityHexes = getFacilityHexes(track, isPlayerSide);
+        if (facilityHexes.isEmpty()) {
+            return Set.of();
+        }
+
+        StepCost stepCost = StratConRoadPlacer.supplyRouteCost(track,
+              coords -> isHeldByOtherSide(track, coords, isPlayerSide));
+        Pathing pathing = StratConPathfinder.pathfind(track, facilityHexes, stepCost);
+
+        Set<StratConCoords> candidates = new LinkedHashSet<>(pathing.distance().keySet());
+        candidates.removeIf(coords -> track.getFacility(coords) != null);
+        return candidates;
     }
 
     private static void warnPlayerSideWithoutSupply(Campaign campaign, StratConTrackState track) {

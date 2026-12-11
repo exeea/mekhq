@@ -67,15 +67,18 @@ import megamek.common.units.Tank;
 import megamek.logging.MMLogger;
 import mekhq.MekHQ;
 import mekhq.campaign.Campaign;
+import mekhq.campaign.LocalHangar;
 import mekhq.campaign.LocalWarehouse;
 import mekhq.campaign.campaignOptions.CampaignOption;
 import mekhq.campaign.finances.AcquisitionPriceMultipliers;
 import mekhq.campaign.finances.Money;
 import mekhq.campaign.finances.RepairCosts;
+import mekhq.campaign.io.RemovedEquipmentNames;
 import mekhq.campaign.location.ILocatable;
 import mekhq.campaign.location.ILocation;
 import mekhq.campaign.location.IPlace;
 import mekhq.campaign.location.LocationNode;
+import mekhq.campaign.location.LocationUtils;
 import mekhq.campaign.mission.contract.utilities.ContractRepairLocation;
 import mekhq.campaign.parts.PartLinkResolver.LinkKind;
 import mekhq.campaign.parts.enums.PartQuality;
@@ -200,6 +203,9 @@ public abstract class Part implements IPartWork, ITechnology, ILocatable {
     private Person reservedBy;
     // temporarily mark the part used by current refit planning
     protected transient boolean usedForRefitPlanning;
+
+    // The units the salvage task names as needing this part, set when the Repair Bay refreshes its task list
+    private transient PartDemand taskDemand = PartDemand.NONE;
 
     // for delivery
     protected int daysToArrival;
@@ -576,49 +582,17 @@ public abstract class Part implements IPartWork, ITechnology, ILocatable {
                         getSkillMin()), SkillType.getExperienceLevelName(getSkillMin()) + "+"));
         }
 
+        // Each line ends with its own break, so the task reads without a blank line between details and stock
+        toReturn.append("</b><br>");
         String details = getDetails();
-
-        if (details != null && !details.isBlank()) {
-            toReturn.append("</b><br>").append(getDetails()).append("<br>");
+        if ((details != null) && !details.isBlank()) {
+            toReturn.append(details).append("<br>");
         }
-
-        if (this.isSalvaging()) {
-            int inStock = 0;
-            if (this instanceof mekhq.campaign.parts.equipment.AmmoBin ammoBin) {
-                LocalWarehouse localWarehouse = getWarehouse();
-                if (localWarehouse != null) {
-                    megamek.common.equipment.AmmoType ammoType = ammoBin.getType();
-                    boolean useAmmoByType = campaign.getCampaignOptions().get(CampaignOption.USE_AMMO_BY_TYPE);
-                    inStock = localWarehouse.streamSpareParts()
-                                    .filter(p -> p instanceof AmmoStorage
-                                                       && p.isPresent()
-                                                       && !p.isReservedForRefit())
-                                    .mapToInt(p -> {
-                                        AmmoStorage spare = (AmmoStorage) p;
-                                        if (spare.isSameAmmoType(ammoType)) {
-                                            return spare.getShots();
-                                        } else if (useAmmoByType && spare.isCompatibleAmmo(ammoType)) {
-                                            return mekhq.campaign.ForceQuartermaster.convertShots(
-                                                  spare.getType(), spare.getShots(), ammoType);
-                                        }
-                                        return 0;
-                                    })
-                                    .sum();
-                }
-            } else if (getWarehouse() != null) {
-                inStock = getWarehouse().getSparePartsCount(this);
+        if (isSalvaging()) {
+            toReturn.append(countStock().describe()).append("<br>");
+            if (taskDemand.isNeeded()) {
+                toReturn.append(taskDemand.describe()).append("<br>");
             }
-            String inStockText = inStock == 0 ?
-                                       ReportingUtilities.messageSurroundedBySpanWithColor(MekHQ.getMHQOptions()
-                                                                                                 .getFontColorNegativeHexColor(),
-                                             "None in stock") :
-                                       ReportingUtilities.messageSurroundedBySpanWithColor(MekHQ.getMHQOptions()
-                                                                                                 .getFontColorPositiveHexColor(),
-                                             inStock + " in stock");
-
-            toReturn.append("<br>").append(inStockText).append("<br>");
-        } else {
-            toReturn.append("<br>");
         }
 
         if (!isDamagedBeyondRepair()) {
@@ -630,6 +604,77 @@ public abstract class Part implements IPartWork, ITechnology, ILocatable {
         }
         toReturn.append("</html>");
         return toReturn.toString();
+    }
+
+    /**
+     * Counts the spares like this part for its Repair Bay task: those here now, and those on their way or on order.
+     * Salvaging needs none, so it is never short. Parts whose job uses something else, such as a reload's ammunition,
+     * count that instead.
+     *
+     * @return the stock this task can draw on
+     */
+    public StockCount countStock() {
+        PartInventory inventory = getPartInventory(this);
+        return new StockCount(inventory.getSupply(), 0, inventory);
+    }
+
+    /**
+     * A part's own task shows its stock only when salvaging; repairing it needs no spare.
+     */
+    @Override
+    public @Nullable StockCount getShownStock() {
+        return isSalvaging() ? countStock() : null;
+    }
+
+    /**
+     * Finds the hangar at this part's place, falling back to the force's own, as {@link #getWarehouse()} does for the
+     * warehouse. Its units draw on the same stock as this part, so they are the ones a salvaged part could repair.
+     *
+     * @return the hangar at this part's place
+     */
+    public LocalHangar findHangarAtPlace() {
+        IPlace place = getPlace();
+        LocalHangar hangar = (place != null) ? place.getHangar() : null;
+        return (hangar != null) ? hangar : campaign.getPlayerForce().getHangar();
+    }
+
+    /**
+     * Finds the other units that need a part like this one, so the player can see whether stripping it would repair
+     * something else. This goes through every unit in {@link #findHangarAtPlace()}; to check many parts, gather the
+     * gaps once with {@link PartDemand#findGaps} and use {@link #countDemand(List)}.
+     *
+     * @return the units missing a part this one could replace, or {@link PartDemand#NONE}
+     */
+    public PartDemand countDemand() {
+        return countDemand(PartDemand.findGaps(findHangarAtPlace().getUnits()));
+    }
+
+    /**
+     * Finds which of the given gaps a part like this one could fill.
+     *
+     * @param gaps the gaps waiting for a part, from {@link PartDemand#findGaps}
+     *
+     * @return the units missing a part this one could replace, or {@link PartDemand#NONE}
+     */
+    public PartDemand countDemand(List<MissingPart> gaps) {
+        return PartDemand.findFor(this, gaps);
+    }
+
+    /**
+     * Sets the units this part's salvage task names as needing it. The Repair Bay works this out when it refreshes its
+     * task list, so the check runs once per refresh rather than every time a row is drawn.
+     *
+     * @param taskDemand the units that need the part, or {@link PartDemand#NONE} to name none
+     */
+    public void setTaskDemand(PartDemand taskDemand) {
+        this.taskDemand = Objects.requireNonNull(taskDemand);
+    }
+
+    /**
+     * @return the units this part's salvage task names as needing it, as of the Repair Bay's last refresh
+     */
+    public PartDemand getTaskDemand() {
+        return taskDemand;
     }
 
     /**
@@ -740,7 +785,19 @@ public abstract class Part implements IPartWork, ITechnology, ILocatable {
     public boolean isSamePartTypeAndStatus(Part part) {
         // A part ordered ahead for a refit stays in its own stack, so it keeps saying which refit it is for
         boolean isOrderedAheadForTheSameRefit = Objects.equals(orderedAheadForUnitId, part.orderedAheadForUnitId);
-        return isSamePartType(part) && isSameStatus(part) && isOrderedAheadForTheSameRefit;
+        return isSamePartType(part) && isSameStatus(part) && isOrderedAheadForTheSameRefit && isOnTheSameTrip(part);
+    }
+
+    /**
+     * A spare on its way to another place only stacks with spares on the same trip, so a new spare never vanishes into
+     * a travelling stack, and a travelling spare never merges into the stock at hand.
+     */
+    private boolean isOnTheSameTrip(Part otherPart) {
+        boolean isOnTheWay = LocationUtils.isOnTheWay(this);
+        if (isOnTheWay != LocationUtils.isOnTheWay(otherPart)) {
+            return false;
+        }
+        return !isOnTheWay || (getPlace() == otherPart.getPlace());
     }
 
     public abstract boolean isSamePartType(Part part);
@@ -958,6 +1015,7 @@ public abstract class Part implements IPartWork, ITechnology, ILocatable {
     /**
      * Fixes the saved name of a part whose name has since changed. Part names are written to the save file and read
      * back over the name the constructor sets, so without this a renamed part keeps its old name in existing saves.
+     * Parts made from equipment MegaMek has since removed are renamed after the equipment that replaced it.
      *
      * @param partName the part name read from the save file
      *
@@ -971,7 +1029,7 @@ public abstract class Part implements IPartWork, ITechnology, ILocatable {
             // CHECKSTYLE IGNORE ForbiddenWords FOR 2 LINES
             case "Mech Life Support System" -> "Mek Life Support System";
             case "ProtoMech Arm Actuator" -> "ProtoMek Arm Actuator";
-            default -> partName;
+            default -> RemovedEquipmentNames.replaceRemovedMunitionNames(partName);
         };
     }
 
@@ -1810,6 +1868,17 @@ public abstract class Part implements IPartWork, ITechnology, ILocatable {
      */
     public boolean isPresent() {
         return daysToArrival == 0;
+    }
+
+    /**
+     * Gets a value indicating whether the part is on hand where it is kept: delivered, and not on its way to another
+     * place. A spare sent to another place is filed in that place's warehouse while it travels, but can't be used
+     * there until it lands.
+     *
+     * @see LocationUtils#isOnTheWay
+     */
+    public boolean isOnHand() {
+        return isPresent() && !LocationUtils.isOnTheWay(this);
     }
 
     @Override

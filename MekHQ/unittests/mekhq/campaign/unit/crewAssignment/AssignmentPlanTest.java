@@ -233,6 +233,155 @@ class AssignmentPlanTest {
     }
 
     @Test
+    void whyNotSeatNamesTheFirstThingInTheWay() {
+        Unit squad = platoon("Squad", 1);
+        Person soldier = fixture.person("Soldier", PersonnelRole.SOLDIER);
+        Person second = fixture.person("Second", PersonnelRole.SOLDIER);
+        Person trooper = fixture.person("Trooper", PersonnelRole.BATTLE_ARMOUR);
+
+        assertNull(plan.whyNotSeat(soldier, squad, SeatType.SOLDIER));
+        assertEquals(Reason.NOT_QUALIFIED, plan.whyNotSeat(trooper, squad, SeatType.SOLDIER));
+
+        plan.stage(soldier, squad, SeatType.SOLDIER);
+
+        assertEquals(Reason.ALREADY_ABOARD, plan.whyNotSeat(soldier, squad, SeatType.SOLDIER));
+        assertEquals(Reason.SEAT_FULL, plan.whyNotSeat(second, squad, SeatType.SOLDIER));
+    }
+
+    @Test
+    void whyNotSeatAgreesWithCanStage() {
+        Unit squad = platoon("Squad", 1);
+        Unit refitting = platoon("Refitting", 1);
+        when(refitting.isAvailable()).thenReturn(false);
+        Person soldier = fixture.person("Soldier", PersonnelRole.SOLDIER);
+
+        assertTrue(plan.canStage(soldier, squad, SeatType.SOLDIER));
+        assertNull(plan.whyNotSeat(soldier, squad, SeatType.SOLDIER));
+        assertFalse(plan.canStage(soldier, refitting, SeatType.SOLDIER));
+        assertEquals(Reason.UNIT_UNAVAILABLE, plan.whyNotSeat(soldier, refitting, SeatType.SOLDIER));
+    }
+
+    @Test
+    void aReplacementSwapsTheNewcomerInAsOneStepOfHistory() {
+        Person holder = fixture.person("Holder", PersonnelRole.MEKWARRIOR);
+        Person newcomer = fixture.person("Newcomer", PersonnelRole.MEKWARRIOR);
+        Unit unit = fixture.soloPilotUnit(mock(Mek.class), "Mek").with(holder, SeatType.PILOT).unit;
+
+        assertTrue(plan.canReplace(newcomer, holder));
+        assertTrue(plan.stageReplacement(newcomer, holder));
+
+        assertNull(plan.plannedUnitOf(holder));
+        assertEquals(unit, plan.plannedUnitOf(newcomer));
+        assertEquals(0, plan.openSeats(unit, SeatType.PILOT));
+        assertEquals(2, plan.size());
+
+        // One undo puts both of them back
+        assertTrue(plan.undo());
+        assertTrue(plan.isEmpty());
+        assertEquals(unit, plan.plannedUnitOf(holder));
+    }
+
+    @Test
+    void aReplacementBySomeoneFromAnotherSeatSwapsTheTwoAsOneStepOfHistory() {
+        Person first = fixture.person("First", PersonnelRole.MEKWARRIOR);
+        Person second = fixture.person("Second", PersonnelRole.MEKWARRIOR);
+        Unit firstMek = fixture.soloPilotUnit(mock(Mek.class), "First Mek").with(first, SeatType.PILOT).unit;
+        Unit secondMek = fixture.soloPilotUnit(mock(Mek.class), "Second Mek").with(second, SeatType.PILOT).unit;
+
+        assertEquals(secondMek, plan.swapUnitFor(second, first));
+        assertTrue(plan.stageReplacement(second, first));
+
+        // Neither is left unassigned: each takes the other's seat
+        assertEquals(firstMek, plan.plannedUnitOf(second));
+        assertEquals(secondMek, plan.plannedUnitOf(first));
+        assertEquals(0, plan.openSeats(firstMek, SeatType.PILOT));
+        assertEquals(0, plan.openSeats(secondMek, SeatType.PILOT));
+        assertEquals(2, plan.size());
+
+        // One undo puts both of them back
+        assertTrue(plan.undo());
+        assertTrue(plan.isEmpty());
+        assertEquals(firstMek, plan.plannedUnitOf(first));
+        assertEquals(secondMek, plan.plannedUnitOf(second));
+    }
+
+    @Test
+    void someoneReplacedWhoCannotTakeTheNewcomersSeatIsLeftUnassigned() {
+        Person pilot = fixture.person("Pilot", PersonnelRole.MEKWARRIOR);
+        Person newcomer = fixture.person("Newcomer", PersonnelRole.SOLDIER, PersonnelRole.MEKWARRIOR);
+        Unit mek = fixture.soloPilotUnit(mock(Mek.class), "Mek").with(pilot, SeatType.PILOT).unit;
+        Unit squad = fixture.infantry(mock(Infantry.class), "Squad", true, 1)
+                           .with(newcomer, SeatType.SOLDIER).unit;
+
+        assertNull(plan.swapUnitFor(newcomer, pilot));
+        assertTrue(plan.stageReplacement(newcomer, pilot));
+
+        assertNull(plan.plannedUnitOf(pilot));
+        assertEquals(mek, plan.plannedUnitOf(newcomer));
+        assertEquals(1, plan.openSeats(squad, SeatType.SOLDIER));
+    }
+
+    @Test
+    void aNewcomerWithNoSeatOffersNoSwap() {
+        Person holder = fixture.person("Holder", PersonnelRole.MEKWARRIOR);
+        Person newcomer = fixture.person("Newcomer", PersonnelRole.MEKWARRIOR);
+        fixture.soloPilotUnit(mock(Mek.class), "Mek").with(holder, SeatType.PILOT);
+
+        assertNull(plan.swapUnitFor(newcomer, holder));
+    }
+
+    @Test
+    void someoneUnqualifiedCannotReplaceAnyone() {
+        Person holder = fixture.person("Holder", PersonnelRole.MEKWARRIOR);
+        Person soldier = fixture.person("Soldier", PersonnelRole.SOLDIER);
+        fixture.soloPilotUnit(mock(Mek.class), "Mek").with(holder, SeatType.PILOT);
+
+        assertFalse(plan.canReplace(soldier, holder));
+        assertFalse(plan.stageReplacement(soldier, holder));
+        assertTrue(plan.isEmpty());
+    }
+
+    @Test
+    void aStagedArrivalCanBeReplacedAndUndoBringsThemBack() {
+        Person arrival = fixture.person("Arrival", PersonnelRole.MEKWARRIOR);
+        Person newcomer = fixture.person("Newcomer", PersonnelRole.MEKWARRIOR);
+        Unit unit = fixture.soloPilotUnit(mock(Mek.class), "Mek").unit;
+        assertTrue(plan.stage(arrival, unit, SeatType.PILOT));
+
+        assertTrue(plan.canReplace(newcomer, arrival));
+        assertTrue(plan.stageReplacement(newcomer, arrival));
+
+        // The arrival's own staged move is dropped, as they end up where they started
+        assertNull(plan.plannedUnitOf(arrival));
+        assertEquals(unit, plan.plannedUnitOf(newcomer));
+        assertEquals(1, plan.size());
+
+        assertTrue(plan.undo());
+        assertEquals(unit, plan.plannedUnitOf(arrival));
+        assertNull(plan.plannedUnitOf(newcomer));
+    }
+
+    @Test
+    void someoneWhoCannotBeTakenOutCannotBeReplaced() {
+        Person holder = fixture.person("Holder", PersonnelRole.MEKWARRIOR);
+        Person newcomer = fixture.person("Newcomer", PersonnelRole.MEKWARRIOR);
+        fixture.soloPilotUnit(mock(Mek.class), "Mek").with(holder, SeatType.PILOT);
+        when(holder.isDeployed()).thenReturn(true);
+
+        assertFalse(plan.canReplace(newcomer, holder));
+        assertFalse(plan.stageReplacement(newcomer, holder));
+        assertTrue(plan.isEmpty());
+    }
+
+    @Test
+    void someoneWithNoSeatCannotBeReplaced() {
+        Person free = fixture.person("Free", PersonnelRole.MEKWARRIOR);
+        Person newcomer = fixture.person("Newcomer", PersonnelRole.MEKWARRIOR);
+
+        assertFalse(plan.canReplace(newcomer, free));
+    }
+
+    @Test
     void changesKeepTheOrderTheyWereStaged() {
         Unit unit = platoon("Platoon", 3);
         List<Person> people = soldiers(3);

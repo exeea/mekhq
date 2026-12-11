@@ -68,7 +68,7 @@ import mekhq.gui.dialog.trainingConsole.TrainingRoster.PersonEntry;
 
 /**
  * The Training Console's people list: a search field, a count line, sortable column headers, and one row per person
- * with five columns: name, role, formation, experience and available XP.
+ * with six columns: name, role, formation, unit, experience and available XP.
  *
  * <p>The list keeps no selection of its own. A click or Space on a row is reported to the console, which keeps the
  * selection and redraws. Only the rows on screen are drawn, so the list holds thousands of people without slowing
@@ -80,8 +80,8 @@ import mekhq.gui.dialog.trainingConsole.TrainingRoster.PersonEntry;
 final class PeopleList extends JPanel {
     private static final String RESOURCE_BUNDLE = TrainingConsole.RESOURCE_BUNDLE;
     private static final int ROW_HEIGHT = 32;
-    /** How the columns share the width: name, role, formation, experience, XP. */
-    private static final double[] COLUMN_WEIGHTS = { 0.3, 0.19, 0.3, 0.13, 0.08 };
+    /** How the columns share the width: name, role, formation, unit, experience, XP. */
+    private static final double[] COLUMN_WEIGHTS = { 0.23, 0.16, 0.23, 0.2, 0.11, 0.07 };
 
     /** Reports a click or Space on a row. */
     @FunctionalInterface
@@ -136,10 +136,11 @@ final class PeopleList extends JPanel {
      * @param isSelected    whether a person is selected
      * @param pendingCount  how many purchases are staged for a person
      * @param availableXp   a person's XP once everything staged for them is paid for
+     * @param onViewRecord  called with a person when the player asks for their full record from a row's context menu
      */
     PeopleList(Consumer<String> onSearch, RowAction onRow, Runnable onSelectShown, Runnable onClear,
           Consumer<Sort> onSort, Predicate<Person> isSelected, Function<Person, Integer> pendingCount,
-          Function<Person, Integer> availableXp) {
+          Function<Person, Integer> availableXp, Consumer<Person> onViewRecord) {
         super(new BorderLayout());
         this.onSort = onSort;
         setOpaque(true);
@@ -191,12 +192,24 @@ final class PeopleList extends JPanel {
         list.addMouseListener(new MouseAdapter() {
             @Override
             public void mousePressed(MouseEvent event) {
+                if (event.isPopupTrigger()) {
+                    showRowMenu(event, onViewRecord);
+                    return;
+                }
                 if (!SwingUtilities.isLeftMouseButton(event)) {
                     return;
                 }
-                int index = list.locationToIndex(event.getPoint());
-                if ((index >= 0) && list.getCellBounds(index, index).contains(event.getPoint())) {
+                int index = rowAt(event);
+                if (index >= 0) {
                     onRow.act(model.getElementAt(index), index, event.isShiftDown());
+                }
+            }
+
+            @Override
+            public void mouseReleased(MouseEvent event) {
+                // Windows opens a context menu on release rather than on press
+                if (event.isPopupTrigger()) {
+                    showRowMenu(event, onViewRecord);
                 }
             }
         });
@@ -231,6 +244,30 @@ final class PeopleList extends JPanel {
         add(scroll, BorderLayout.CENTER);
     }
 
+    /** @return the row under the mouse, or -1 if it is below the last row */
+    private int rowAt(MouseEvent event) {
+        int index = list.locationToIndex(event.getPoint());
+        return ((index >= 0) && list.getCellBounds(index, index).contains(event.getPoint())) ? index : -1;
+    }
+
+    /**
+     * Opens a row's context menu, which offers the person's full record. It leaves the selection alone, so a record
+     * can be read without losing a selection of many people.
+     */
+    private void showRowMenu(MouseEvent event, Consumer<Person> onViewRecord) {
+        int index = rowAt(event);
+        if (index < 0) {
+            return;
+        }
+        Person person = model.getElementAt(index).person();
+        JMenuItem viewRecord = new JMenuItem(getTextAt(RESOURCE_BUNDLE, "people.viewRecord"));
+        viewRecord.setToolTipText(getTextAt(RESOURCE_BUNDLE, "people.viewRecord.toolTipText"));
+        viewRecord.addActionListener(action -> onViewRecord.accept(person));
+        JPopupMenu menu = new JPopupMenu();
+        menu.add(viewRecord);
+        menu.show(list, event.getX(), event.getY());
+    }
+
     /** Draws the column headers, marking the sorted one. */
     void setSortShown(Sort sort, boolean isAscending) {
         header.removeAll();
@@ -253,7 +290,7 @@ final class PeopleList extends JPanel {
             }
         });
         header.add(selectedHeader, constraints(0, 0));
-        Sort[] columns = { Sort.NAME, Sort.ROLE, Sort.FORMATION, Sort.EXPERIENCE, Sort.XP };
+        Sort[] columns = { Sort.NAME, Sort.ROLE, Sort.FORMATION, Sort.UNIT, Sort.EXPERIENCE, Sort.XP };
         for (int index = 0; index < columns.length; index++) {
             Sort column = columns[index];
             String text = getTextAt(RESOURCE_BUNDLE, "people.column." + column.name()).toUpperCase(Locale.ROOT);
@@ -326,7 +363,7 @@ final class PeopleList extends JPanel {
         component.setMinimumSize(new Dimension(0, height));
     }
 
-    /** A person row: the selection box, then name, role, formation, experience and available XP. */
+    /** A person row: the selection box, then name, role, formation, unit, experience and available XP. */
     private static final class PersonRowRenderer extends JPanel implements ListCellRenderer<PersonEntry> {
         private static final Font NAME_FONT = hudFont(Font.BOLD, 0.92f, 0.0f);
         private static final Font CELL_FONT = hudFont(Font.PLAIN, 0.86f, 0.0f);
@@ -338,6 +375,7 @@ final class PeopleList extends JPanel {
         private final JLabel name = cell(NAME_FONT, TEXT);
         private final JLabel role = cell(CELL_FONT, TEXT_MUTED);
         private final JLabel formation = cell(CELL_FONT, TEXT_MUTED);
+        private final JLabel unit = cell(CELL_FONT, TEXT_MUTED);
         private final JLabel experience = cell(CELL_FONT, TEXT);
         private final JLabel xp = cell(CELL_FONT, TEXT);
         /** The two row borders, made once rather than on every paint: a selected row's, and anyone else's. */
@@ -353,7 +391,7 @@ final class PeopleList extends JPanel {
             setOpaque(true);
             checkBox.setOpaque(false);
             add(checkBox, constraints(0, 0));
-            JLabel[] cells = { name, role, formation, experience, xp };
+            JLabel[] cells = { name, role, formation, unit, experience, xp };
             for (int index = 0; index < cells.length; index++) {
                 fixWidth(cells[index]);
                 add(cells[index], constraints(index + 1, COLUMN_WEIGHTS[index]));
@@ -361,11 +399,7 @@ final class PeopleList extends JPanel {
         }
 
         private static Border rowBorder(boolean selected) {
-            return BorderFactory.createCompoundBorder(
-                  BorderFactory.createMatteBorder(0, 0, scaleForGUI(1), 0, DIVIDER),
-                  BorderFactory.createCompoundBorder(
-                        BorderFactory.createMatteBorder(0, scaleForGUI(2), 0, 0, selected ? ACCENT : SURFACE_DEEP),
-                        BorderFactory.createEmptyBorder(0, scaleForGUI(8), 0, scaleForGUI(10))));
+            return Hud.selectableRowBorder(selected, 0, 7, 10);
         }
 
         private static JLabel cell(Font font, Color color) {
@@ -380,7 +414,7 @@ final class PeopleList extends JPanel {
               int index, boolean selectedInList, boolean cellHasFocus) {
             Person person = entry.person();
             boolean selected = isSelected.test(person);
-            setBackground(selected ? SURFACE : SURFACE_DEEP);
+            setBackground(selected ? SELECTED_SURFACE : SURFACE_DEEP);
             setBorder(selected ? selectedBorder : unselectedBorder);
             checkBox.setSelected(selected);
 
@@ -393,6 +427,9 @@ final class PeopleList extends JPanel {
                                     entry.formationName());
             formation.setForeground(entry.formationName().isEmpty() ? TEXT_FAINT : TEXT_MUTED);
             formation.setToolTipText(entry.formationName().isEmpty() ? null : entry.formationName());
+            unit.setText(entry.unitName().isEmpty() ? getTextAt(RESOURCE_BUNDLE, "people.noUnit") : entry.unitName());
+            unit.setForeground(entry.unitName().isEmpty() ? TEXT_FAINT : TEXT_MUTED);
+            unit.setToolTipText(entry.unitName().isEmpty() ? null : entry.unitName());
 
             int pending = pendingCount.apply(person);
             String level = entry.skillLevel().toString();

@@ -357,6 +357,8 @@ public final class CampaignOption<T> {
           of(String.class, ArmorKitCatalog.DEFAULT_ARMOR_KIT_NAME, "mekWarriorDefaultKit");
     public static final CampaignOption<String> VEHICLE_CREW_DEFAULT_KIT =
           of(String.class, ArmorKitCatalog.DEFAULT_ARMOR_KIT_NAME, "vehicleCrewDefaultKit");
+    public static final CampaignOption<String> SPACE_CREW_DEFAULT_KIT =
+          of(String.class, ArmorKitCatalog.DEFAULT_ARMOR_KIT_NAME, "spaceCrewDefaultKit");
     public static final CampaignOption<String> AIRCRAFT_DEFAULT_KIT =
           of(String.class, ArmorKitCatalog.DEFAULT_ARMOR_KIT_NAME, "aircraftDefaultKit");
     public static final CampaignOption<String> MEK_TECH_DEFAULT_TOOL_KIT =
@@ -652,6 +654,14 @@ public final class CampaignOption<T> {
           of(Integer.class, 150, "randomProcreationRelationshipDiceSize");
     public static final CampaignOption<Integer> RANDOM_PROCREATION_RELATIONSHIPLESS_DICE_SIZE =
           of(Integer.class, 2000, "randomProcreationRelationshiplessDiceSize");
+    public static final CampaignOption<Boolean> USE_RANDOM_PATERNITY =
+          of(Boolean.class, false, "useRandomPaternity");
+    public static final CampaignOption<Integer> RANDOM_PATERNITY_MAXIMUM_CHILD_AGE =
+          of(Integer.class, 5, "randomPaternityMaximumChildAge");
+    public static final CampaignOption<Boolean> USE_RANDOM_SAME_SEX_ADOPTION =
+          of(Boolean.class, false, "useRandomSameSexAdoption");
+    public static final CampaignOption<Integer> RANDOM_ADOPTION_MAXIMUM_CHILD_AGE =
+          of(Integer.class, 10, "randomAdoptionMaximumChildAge");
     public static final CampaignOption<Integer> NO_INTEREST_IN_RELATIONSHIPS_DICE_SIZE =
           of(Integer.class, 100, "noInterestInMarriageDiceSize");
     public static final CampaignOption<Integer> INTERESTED_IN_BOTH_SEXES_DICE_SIZE =
@@ -863,18 +873,18 @@ public final class CampaignOption<T> {
     public static final CampaignOption<Double> MIXED_TECH_UNIT_PRICE_MULTIPLIER =
           of(Double.class, 1.0, "mixedTechUnitPriceMultiplier");
     public static final CampaignOption<Double> CLAN_TECH_INVASION_PRICE_MULTIPLIER =
-          of(Double.class, 1.0, "clanTechInvasionPriceMultiplier");
+          of(Double.class, 5.0, "clanTechInvasionPriceMultiplier");
     public static final CampaignOption<Double> CLAN_TECH_POST_INVASION_PRICE_MULTIPLIER =
-          of(Double.class, 1.0, "clanTechPostInvasionPriceMultiplier");
+          of(Double.class, 4.0, "clanTechPostInvasionPriceMultiplier");
     public static final CampaignOption<Double> SUCCESSION_WARS_ADVANCED_TECH_PRICE_MULTIPLIER =
-          of(Double.class, 1.0, "successionWarsAdvancedTechPriceMultiplier");
+          of(Double.class, 5.0, "successionWarsAdvancedTechPriceMultiplier");
     public static final CampaignOption<Double> TECH_RATING_E_PRICE_MULTIPLIER =
-          of(Double.class, 1.0, "techRatingEPriceMultiplier");
+          of(Double.class, 1.1, "techRatingEPriceMultiplier");
     public static final CampaignOption<Double> TECH_RATING_F_PRICE_MULTIPLIER =
-          of(Double.class, 1.0, "techRatingFPriceMultiplier");
+          of(Double.class, 1.25, "techRatingFPriceMultiplier");
     /** Unofficial: the acquisition multipliers also apply when buying and selling parts, not only units. */
     public static final CampaignOption<Boolean> APPLY_ACQUISITION_MULTIPLIERS_TO_PARTS =
-          of(Boolean.class, false, "applyAcquisitionMultipliersToParts");
+          of(Boolean.class, true, "applyAcquisitionMultipliersToParts");
     public static final CampaignOption<Double> DAMAGED_PARTS_VALUE_MULTIPLIER =
           of(Double.class, 0.33, "damagedPartsValueMultiplier");
     public static final CampaignOption<Double> UNREPAIRABLE_PARTS_VALUE_MULTIPLIER =
@@ -911,12 +921,6 @@ public final class CampaignOption<T> {
           of(Boolean.class, true, "useChaosSupportPointConversion");
     public static final CampaignOption<Boolean> USE_CHAOS_SCALE_SUPPORT_POINT_CONVERSION =
           of(Boolean.class, true, "useChaosScaleSupportPointConversion");
-    public static final CampaignOption<Boolean> MULTIPLY_TRACK_INTENSITY_BY_SCALE =
-          of(Boolean.class, true, "multiplyTrackIntensityByScale");
-    public static final CampaignOption<Boolean> MINIMUM_ONE_TRACK_PER_ROLL =
-          of(Boolean.class, false, "minimumOneTrackPerRoll");
-    public static final CampaignOption<Boolean> ROLL_TRACKS_WEEKLY =
-          of(Boolean.class, false, "rollTracksWeekly");
     public static final CampaignOption<Boolean> USE_CONTRACT_FACTION_MODIFIERS =
           of(Boolean.class, true, "useContractFactionModifiers");
     public static final CampaignOption<Boolean> USE_INTEL_OBFUSCATION =
@@ -941,8 +945,6 @@ public final class CampaignOption<T> {
           of(Double.class, 1.0, "contractTransportMultiplier");
     public static final CampaignOption<Double> CONTRACT_SALVAGE_MULTIPLIER =
           of(Double.class, 1.0, "contractSalvageMultiplier");
-    public static final CampaignOption<Double> SCENARIO_TEMPO_MULTIPLIER =
-          of(Double.class, 1.0, "scenarioTempoMultiplier");
     public static final CampaignOption<Boolean> USE_LEGACY_CONTRACT_PAY =
           of(Boolean.class, false, "useLegacyContractPay");
     public static final CampaignOption<Boolean> USE_ALTERNATE_PAYMENT_MODE =
@@ -1007,6 +1009,8 @@ public final class CampaignOption<T> {
           of(Boolean.class, false, "useGenderedPortraitsOnly");
     public static final CampaignOption<Boolean> NO_RANDOM_PORTRAITS_FOR_CHILDREN =
           of(Boolean.class, true, "noRandomPortraitsForChildren");
+    public static final CampaignOption<Boolean> RANDOM_PORTRAITS_FOR_OFFICERS_ONLY =
+          of(Boolean.class, false, "randomPortraitsForOfficersOnly");
     public static final CampaignOption<Boolean> CHILD_PORTRAITS_WHEN_COMING_OF_AGE =
           of(Boolean.class, true, "childPortraitsWhenComingOfAge");
     public static final CampaignOption<PersonnelMarketStyle> PERSONNEL_MARKET_STYLE =
@@ -1045,8 +1049,6 @@ public final class CampaignOption<T> {
           of(Boolean.class, true, "variableContractLength");
     public static final CampaignOption<Boolean> USE_DYNAMIC_DIFFICULTY =
           of(Boolean.class, false, "useDynamicDifficulty");
-    public static final CampaignOption<Boolean> USE_BOLSTER_CONTRACT_SKILL =
-          of(Boolean.class, false, "useBolsterContractSkill");
     public static final CampaignOption<Boolean> CONTRACT_MARKET_REPORT_REFRESH =
           of(Boolean.class, true, "contractMarketReportRefresh");
     public static final CampaignOption<Integer> CONTRACT_MAX_SALVAGE_PERCENTAGE =
@@ -1085,8 +1087,6 @@ public final class CampaignOption<T> {
           of(Boolean.class, true, "useEmployerLostPlanetReactions");
     public static final CampaignOption<Boolean> USE_FACILITY_OPERATIONS =
           of(Boolean.class, true, "useFacilityOperations");
-    public static final CampaignOption<Double> ENEMY_FACILITY_ACTIVITY =
-          of(Double.class, 1.0, "enemyFacilityActivity");
     public static final CampaignOption<Boolean> USE_SUPPLY_LINES =
           of(Boolean.class, true, "useSupplyLines");
     public static final CampaignOption<Double> FACILITY_DENSITY =
@@ -1108,9 +1108,9 @@ public final class CampaignOption<T> {
     public static final CampaignOption<BoardScalingType> BOARD_SCALING_TYPE =
           of(BoardScalingType.class, BoardScalingType.NORMAL, "boardScalingType");
     public static final CampaignOption<Integer> MORALE_VICTORY_EFFECT =
-          of(Integer.class, 1, "moraleVictoryEffect");
+          of(Integer.class, 2, "moraleVictoryEffect");
     public static final CampaignOption<Integer> MORALE_DECISIVE_VICTORY_EFFECT =
-          of(Integer.class, 2, "moraleDecisiveVictoryEffect");
+          of(Integer.class, 3, "moraleDecisiveVictoryEffect");
     public static final CampaignOption<Integer> MORALE_DEFEAT_EFFECT =
           of(Integer.class, -2, "moraleDefeatEffect");
     public static final CampaignOption<Integer> MORALE_DECISIVE_DEFEAT_EFFECT =

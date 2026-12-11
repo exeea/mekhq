@@ -86,6 +86,7 @@ import megamek.client.ui.dialogs.helpDialogs.AutoResolveSimulationLogDialog;
 import megamek.client.ui.dialogs.releaseNotes.ReleaseNotes;
 import megamek.client.ui.preferences.PreferencesNode;
 import megamek.client.ui.preferences.SuitePreferences;
+import megamek.client.ui.util.FontRenderingDefaults;
 import megamek.client.ui.util.UIUtil;
 import megamek.common.Player;
 import megamek.common.autoResolve.acar.SimulatedClient;
@@ -459,6 +460,8 @@ public class MekHQ implements GameListener {
      * Main method launching the application.
      */
     public static void main(String... args) {
+        // Must run before anything touches fonts or Swing; see FontRenderingDefaults (MekHQ #11387).
+        FontRenderingDefaults.apply();
         Locale.setDefault(Locale.Category.FORMAT, SuiteOptions.getNumberFormatLocale());
         Config.setSerialFilter(sanityInputFilter);
         MegaMek.setOriginProject(MHQConstants.PROJECT_NAME);
@@ -662,7 +665,12 @@ public class MekHQ implements GameListener {
             return false;
         }
         // Refactor this into a factory
-        var useExperimentalPacarGui = getCampaign().getCampaignOptions().get(CampaignOption.AUTO_RESOLVE_EXPERIMENTAL_PACAR_GUI_ENABLED);
+        boolean isStratConScenario = getCampaign().getCampaignOptions().isUseStratCon()
+                                           && (scenario instanceof AtBScenario);
+        // The Commander's Interface is only built by the StratCon game thread, so other scenarios use the full client
+        var useExperimentalPacarGui = isStratConScenario
+                                            && getCampaign().getCampaignOptions()
+                                                     .get(CampaignOption.AUTO_RESOLVE_EXPERIMENTAL_PACAR_GUI_ENABLED);
         if (autoResolveBehaviorSettings != null && useExperimentalPacarGui) {
             client = new HeadlessClient(playerName, LOCALHOST_IP, port);
         } else {
@@ -673,7 +681,7 @@ public class MekHQ implements GameListener {
         currentScenario = scenario;
 
         // Start the game thread - also refactor this into a factory
-        if (getCampaign().getCampaignOptions().isUseStratCon() && (scenario instanceof AtBScenario atBScenario)) {
+        if (isStratConScenario && (scenario instanceof AtBScenario atBScenario)) {
             gameThread = new AtBGameThread(playerName,
                   password,
                   client,
@@ -684,7 +692,8 @@ public class MekHQ implements GameListener {
                   useExperimentalPacarGui,
                   true);
         } else {
-            gameThread = new GameThread(playerName, password, client, this, meks, scenario);
+            gameThread = new GameThread(playerName, password, client, this, meks, scenario, true,
+                  autoResolveBehaviorSettings);
         }
         if (load != null) {
             gameThread.setSavedBots(load.bots());
@@ -1054,7 +1063,8 @@ public class MekHQ implements GameListener {
      */
     public void autoResolveConcluded(AutoResolveConcludedEvent autoResolveConcludedEvent, Scenario scenario) {
         try {
-            boolean control = playerHasFieldControl(currentScenario, autoResolveConcludedEvent.controlledScenario());
+            // ACAR never sets currentScenario, which belongs to games played in MegaMek
+            boolean control = playerHasFieldControl(scenario, autoResolveConcludedEvent.controlledScenario());
             ResolveScenarioTracker tracker = new ResolveScenarioTracker(scenario, getCampaign(), control);
             tracker.setClient(new SimulatedClient(autoResolveConcludedEvent.getGame()));
             tracker.setEvent(autoResolveConcludedEvent);

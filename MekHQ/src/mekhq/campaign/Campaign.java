@@ -64,7 +64,6 @@ import static mekhq.campaign.randomEvents.other.GrayMonday.isGrayMonday;
 import static mekhq.campaign.reputation.chaosReputation.ChaosReputation.STARTING_REPUTATION_SCORE;
 import static mekhq.campaign.unit.Unit.TECH_WORK_DAY;
 import static mekhq.campaign.universe.Faction.MERCENARY_FACTION_CODE;
-import static mekhq.campaign.universe.Faction.PIRATE_FACTION_CODE;
 import static mekhq.campaign.universe.Faction.TORTUGA_DOMINIONS_FACTION_CODE;
 import static mekhq.utilities.MHQInternationalization.getFormattedTextAt;
 import static mekhq.utilities.MHQInternationalization.getTextAt;
@@ -81,6 +80,7 @@ import java.time.format.TextStyle;
 import java.time.temporal.ChronoUnit;
 import java.time.temporal.WeekFields;
 import java.util.*;
+import java.util.function.Function;
 import java.util.function.IntPredicate;
 import java.util.stream.Collectors;
 import javax.swing.ImageIcon;
@@ -126,6 +126,7 @@ import megamek.common.units.Mek;
 import megamek.common.units.UnitNameTracker;
 import megamek.common.util.BuildingBlock;
 import megamek.logging.MMLogger;
+import megamek.release.ReleaseChannel;
 import mekhq.MHQConstants;
 import mekhq.MHQOptions;
 import mekhq.MekHQ;
@@ -168,7 +169,9 @@ import mekhq.campaign.force.Formation;
 import mekhq.campaign.force.PlayerForce;
 import mekhq.campaign.icons.StandardFormationIcon;
 import mekhq.campaign.location.ILocation;
+import mekhq.campaign.location.IPlace;
 import mekhq.campaign.location.LocationNode;
+import mekhq.campaign.location.LocationUtils;
 import mekhq.campaign.log.HistoricalLogEntry;
 import mekhq.campaign.log.LogEntry;
 import mekhq.campaign.log.ServiceLogger;
@@ -276,6 +279,8 @@ public class Campaign implements ITechManager {
 
     private UUID id;
     private Version version; // this is dynamically populated on load and doesn't need to be saved
+    // The release channel of the build that last saved this campaign; populated on load like version
+    private ReleaseChannel versionChannel;
     private final List<Version> pastVersions = new ArrayList<>();
 
     // we have three things to track: (1) teams, (2) units, (3) repair tasks
@@ -390,6 +395,8 @@ public class Campaign implements ITechManager {
 
     private static final String RESOURCE_BUNDLE = "mekhq.resources.Campaign";
     private static final String ACTION_CHECK_BUNDLE = "mekhq.resources.ActionCheck";
+    /** How much of the delivery time remains when the person who found an item has the Logistician ability. */
+    private static final double LOGISTICIAN_DELIVERY_MULTIPLIER = 0.9;
     private static final String TERRA_ID = "Terra";
 
     /**
@@ -515,7 +522,7 @@ public class Campaign implements ITechManager {
 
         // Secondary initialization from passed / derived values
         news = new News(getGameYear(), id.getLeastSignificantBits());
-        getPlayerForce().getHumanResources().resetAsTechMinutes(getCampaignOptions());
+        getPlayerForce().getHumanResources().resetAsTechMinutes();
 
         // These classes require a Campaign reference to operate/initialize
         currencyManager.setCampaign(this);
@@ -578,6 +585,18 @@ public class Campaign implements ITechManager {
 
     public @Nullable Version getVersion() {
         return version;
+    }
+
+    /**
+     * @return the release channel of the build that last saved this campaign, or {@code null} when it was saved by a
+     *       development build or by a build that predates release channels
+     */
+    public @Nullable ReleaseChannel getVersionChannel() {
+        return versionChannel;
+    }
+
+    public void setVersionChannel(@Nullable ReleaseChannel versionChannel) {
+        this.versionChannel = versionChannel;
     }
 
     public List<Version> getPastVersions() {
@@ -660,6 +679,63 @@ public class Campaign implements ITechManager {
     public @Nullable PlanetarySystem getCurrentSystem() {
         AbstractLocation location = getPlayerForce().getForceDetachment().getCurrentLocation();
         return location != null ? location.getCurrentSystem() : null;
+    }
+
+    /**
+     * @return {@code true} if orders are searched for on the worlds around where they are delivered. Planetary
+     *       Acquisition has no effect under Automatic acquisitions, where every order simply arrives.
+     */
+    public boolean isPlanetaryAcquisitionInEffect() {
+        return getCampaignOptions().get(CampaignOption.USE_PLANETARY_ACQUISITION) &&
+                     (getCampaignOptions().get(CampaignOption.ACQUISITIONS_TYPE) != AcquisitionsType.AUTOMATIC);
+    }
+
+    /**
+     * @return the enemy factions of the force's active contracts. Planetary Acquisition treats their worlds as enemy
+     *       worlds, whatever the faction hints say.
+     */
+    public Set<Faction> getActiveContractEnemyFactions() {
+        Set<Faction> enemyFactions = new HashSet<>();
+        for (AbstractContract contract : getActiveContracts()) {
+            Faction enemyFaction = contract.getEnemyFaction();
+            if (enemyFaction != null) {
+                enemyFactions.add(enemyFaction);
+            }
+        }
+        return enemyFactions;
+    }
+
+    /**
+     * Under Planetary Acquisition an order is searched for around the place it will be delivered to: the base it was
+     * ordered for, or else the force.
+     *
+     * @param acquisition the order
+     *
+     * @return the system the order is delivered to, or {@code null} when neither its place nor the force has one
+     */
+    public @Nullable PlanetarySystem getPlanetaryAcquisitionOrigin(IAcquisitionWork acquisition) {
+        if (acquisition instanceof Part part) {
+            IPlace place = part.getPlace();
+            PlanetarySystem placeSystem = (place == null) ? null : place.getCurrentSystem();
+            if (placeSystem != null) {
+                return placeSystem;
+            }
+        }
+        return getCurrentSystem();
+    }
+
+    /**
+     * @param origin the system an order is delivered to, from {@link #getPlanetaryAcquisitionOrigin}
+     *
+     * @return the systems the daily Planetary Acquisition search tries for it, in the order it tries them: the
+     *       inhabited systems within 'Max Jumps' of {@code origin}, nearest first. Empty when there is no origin.
+     */
+    public List<PlanetarySystem> getPlanetaryAcquisitionSystems(@Nullable PlanetarySystem origin) {
+        if (origin == null) {
+            return List.of();
+        }
+        return systemsInstance.getShoppingSystems(origin,
+              getCampaignOptions().get(CampaignOption.MAX_JUMPS_PLANETARY_ACQUISITION), getLocalDate());
     }
 
     public boolean isUseCommandCircuitForContract(AbstractContract abstractContract) {
@@ -773,25 +849,17 @@ public class Campaign implements ITechManager {
                                               .getPayout(pid).isWasSacked();
 
                     if ((!wasKilled) && (!wasSacked)) {
-                        if (!person.getPermanentInjuries().isEmpty()) {
-                            person.changeStatus(this, getLocalDate(), PersonnelStatus.RETIRED);
-                        }
-                        if (isBreakingContract(person,
-                              getLocalDate(),
-                              getCampaignOptions().get(CampaignOption.SERVICE_CONTRACT_DURATION))) {
-                            if (!getActiveContracts().isEmpty()) {
-                                int roll = randomInt(20);
+                        PersonnelStatus departureStatus = RetirementDefectionTracker.getDepartureStatus(
+                              RetirementDefectionTracker.hasMedicalDischargeInjuries(person),
+                              isBreakingContract(person,
+                                    getLocalDate(),
+                                    getCampaignOptions().get(CampaignOption.SERVICE_CONTRACT_DURATION)),
+                              !getActiveContracts().isEmpty(),
+                              person.getAge(getLocalDate()) >= RetirementDefectionTracker.RETIREMENT_AGE,
+                              randomInt(20) == 0);
 
-                                if (roll == 0) {
-                                    person.changeStatus(this, getLocalDate(), PersonnelStatus.DEFECTED);
-                                }
-                            } else {
-                                person.changeStatus(this, getLocalDate(), PersonnelStatus.RESIGNED);
-                            }
-                        } else if (person.getAge(getLocalDate()) >= 50) {
-                            person.changeStatus(this, getLocalDate(), PersonnelStatus.RETIRED);
-                        } else {
-                            person.changeStatus(this, getLocalDate(), PersonnelStatus.RESIGNED);
+                        if (departureStatus != null) {
+                            person.changeStatus(this, getLocalDate(), departureStatus);
                         }
                     }
 
@@ -801,11 +869,16 @@ public class Campaign implements ITechManager {
                     }
 
                     if (wasSacked) {
-                        if (person.getPermanentInjuries().isEmpty()) {
+                        if (!RetirementDefectionTracker.hasMedicalDischargeInjuries(person)) {
                             person.changeStatus(this, getLocalDate(), PersonnelStatus.SACKED);
                         } else {
                             person.changeStatus(this, getLocalDate(), PersonnelStatus.RETIRED);
                         }
+                    }
+
+                    // Characters who stayed (breaking contract mid-deployment without defecting) take nobody with them
+                    if (!person.getStatus().isDepartedUnit()) {
+                        continue;
                     }
 
                     // civilian spouses follow their partner in departing
@@ -823,7 +896,8 @@ public class Campaign implements ITechManager {
                     }
 
                     // non-civilian spouses may divorce the remaining partner
-                    if ((person.getAge(getLocalDate()) >= 50) && (!campaignOptions.get(CampaignOption.RANDOM_DIVORCE_METHOD).isNone())) {
+                    if (RetirementDefectionTracker.isDepartureDivorceCheckRequired(person.getStatus()) &&
+                              (!campaignOptions.get(CampaignOption.RANDOM_DIVORCE_METHOD).isNone())) {
                         if ((spouse != null) && (spouse.isDivorceable()) && (!spouse.getPrimaryRole().isCivilian())) {
                             if ((person.getStatus().isDefected()) || (randomInt(6) == 0)) {
                                 getPlayerForce().getHumanResources()
@@ -1299,6 +1373,20 @@ public class Campaign implements ITechManager {
 
         getPlayerForce().getHangar().addUnit(unit);
 
+        registerPlacedUnit(unit);
+    }
+
+    /**
+     * Registers a unit that already sits in a hangar with the rest of the campaign: its name is checked for
+     * duplicates, its entity gets an id and joins the game, its transport space is set up, and a transport that is not
+     * mothballed joins the campaign's transporter maps. {@link #importUnit(Unit)} does this for a unit joining the main
+     * force; a load does it for the units its bases keep.
+     *
+     * @param unit the unit, already in the hangar of the main force or of a base
+     */
+    public void registerPlacedUnit(Unit unit) {
+        Objects.requireNonNull(unit);
+
         checkDuplicateNamesDuringAdd(unit.getEntity());
 
         // Assign an entity ID to our new unit
@@ -1318,7 +1406,6 @@ public class Campaign implements ITechManager {
                 }
             }
         }
-
     }
 
     /**
@@ -1927,24 +2014,33 @@ public class Campaign implements ITechManager {
         return new CargoStatistics(this);
     }
 
+    /**
+     * Returns the units with the main force's detachment. Units at a base or in another detachment are not included;
+     * use {@link mekhq.campaign.force.AbstractForce#allUnits()} for every detachment, or {@link #getAllUnits()} for every unit anywhere.
+     *
+     * @return the main force's units
+     */
     public Collection<Unit> getUnits() {
         return getPlayerForce().getHangar().getUnits();
     }
 
     /**
+     * Travel nodes are registered locations that also hang under the place they travel to, so a set keeps anything in
+     * transit from being counted twice.
+     *
      * @return All player's units in {@code campaign}, not just the ones located with the main force.
      */
     public Collection<Unit> getAllUnits() {
-        List<Unit> units = new ArrayList<>();
+        Set<Unit> units = new LinkedHashSet<>();
         for (AbstractLocation location : getCampaignLocationManager().getLocations()) {
-            Set<Unit> found = location.fetchUnitsAtLocation();
-            units.addAll(found);
+            units.addAll(location.fetchUnitsAtLocation());
         }
         return units;
     }
 
     /**
-     * Retrieves a collection of units that are not mothballed or being salvaged.
+     * Retrieves the main force's units that are not mothballed or being salvaged. Like {@link #getUnits()}, this covers
+     * only the main force's detachment.
      *
      * @return a collection of active units
      */
@@ -1958,7 +2054,7 @@ public class Campaign implements ITechManager {
     }
 
     public Unit getUnit(UUID id) {
-        Unit unit = getPlayerForce().getHangar().getUnit(id);
+        Unit unit = getPlayerForce().findUnit(id);
         if (unit != null) {
             return unit;
         }
@@ -2067,24 +2163,35 @@ public class Campaign implements ITechManager {
     }
 
     /**
-     * @return A collection of parts in the Warehouse.
+     * @return the parts in the main force's warehouse. Parts at a base or in another detachment are not included; use
+     *       {@link mekhq.campaign.force.AbstractForce#allWarehouses()} for every detachment, or {@link #getAllParts()} for every part
+     *       anywhere.
      */
     public Collection<Part> getParts() {
         return getPlayerForce().getWarehouse().getParts();
     }
 
+    /**
+     * Finds a part by number in the main force's warehouse. Part numbers repeat between warehouses, so this never
+     * searches other detachments or bases.
+     *
+     * @param id the part number
+     *
+     * @return the part, or {@code null} if the main force's warehouse has no part with that number
+     */
     public Part getPart(int id) {
         return getPlayerForce().getWarehouse().getPart(id);
     }
 
     /**
+     * Like {@link #getAllUnits()}, a set keeps spares in transit from being counted twice.
+     *
      * @return All player's parts in {@code campaign}, not just the ones located with the main force.
      */
     public Collection<Part> getAllParts() {
-        List<Part> parts = new ArrayList<>();
+        Set<Part> parts = new LinkedHashSet<>();
         for (AbstractLocation location : getCampaignLocationManager().getLocations()) {
-            Set<Part> found = location.fetchPartsAtLocation();
-            parts.addAll(found);
+            parts.addAll(location.fetchPartsAtLocation());
         }
         return parts;
     }
@@ -2203,7 +2310,8 @@ public class Campaign implements ITechManager {
         }
 
         // standard acquisition is not tied to a system, so the only place to look is "no system"
-        reportItemsOutOfReach(currentList, outOfReachItems, logisticsPersonnel, Collections.singletonList(null));
+        reportItemsOutOfReach(currentList, outOfReachItems, logisticsPersonnel,
+              shoppingItem -> Collections.singletonList(null));
 
         return new ForceShoppingList(currentList);
     }
@@ -2220,14 +2328,15 @@ public class Campaign implements ITechManager {
      * @param remainingItems     the items still on the shopping list after this period's shopping
      * @param outOfReachItems    the items someone looked at and could not reach, and nobody rolled for
      * @param logisticsPersonnel everyone who could shop this period, sorted worst first
-     * @param systems            the systems shopped in; a {@code null} entry stands for shopping not tied to a system
+     * @param systemsFor         the systems each item was shopped for in; a {@code null} entry stands for shopping
+     *                           not tied to a system
      */
     private void reportItemsOutOfReach(List<IAcquisitionWork> remainingItems, Set<IAcquisitionWork> outOfReachItems,
-          List<Person> logisticsPersonnel, List<PlanetarySystem> systems) {
+          List<Person> logisticsPersonnel, Function<IAcquisitionWork, List<PlanetarySystem>> systemsFor) {
         for (IAcquisitionWork shoppingItem : remainingItems) {
             if (outOfReachItems.contains(shoppingItem) &&
                       (shoppingItem.getDaysToWait() <= 0) &&
-                      !canAnyoneReach(shoppingItem, logisticsPersonnel, systems)) {
+                      !canAnyoneReach(shoppingItem, logisticsPersonnel, systemsFor.apply(shoppingItem))) {
                 shoppingItem.resetDaysToWait();
                 addReport(ACQUISITIONS, getFormattedTextAt(RESOURCE_BUNDLE, "goShopping.outOfReach.format",
                       ReportingUtilities.getNegativeColor(), shoppingItem.getAcquisitionName()));
@@ -2275,36 +2384,48 @@ public class Campaign implements ITechManager {
      * Shops for items on the {@link ForceShoppingList}, where each acquisition is attempted on nearby planets by
      * available logistics personnel.
      *
-     * @param sList The shopping list to use when shopping.
+     * <p>Each item is searched for on the worlds around the place it will be delivered to (see
+     * {@link #getPlanetaryAcquisitionOrigin}). Each person, least skilled first, tries every world in range for every
+     * item until they run out of acquisition attempts. Finding a contact costs no attempt; buying does.</p>
+     *
+     * <p>An item someone searched for on every world in range, and rolled for or was refused somewhere, starts its
+     * waiting period like any other failure. An item nobody finished searching for, because they ran out of
+     * acquisition attempts first, stays due and is tried again the next day.</p>
+     *
+     * @param shoppingList The shopping list to use when shopping.
      *
      * @return The new shopping list containing the items that were not acquired.
      */
-    private ForceShoppingList goShoppingByPlanet(ForceShoppingList sList) {
+    private ForceShoppingList goShoppingByPlanet(ForceShoppingList shoppingList) {
         List<Person> logisticsPersonnel = getPlayerForce().getHumanResources()
                                                 .getLogisticsPersonnel(getCampaignOptions(),
                                                       getPlayerForce().isClanForce(),
                                                       getLocalDate());
         if (logisticsPersonnel.isEmpty()) {
             addReport(ACQUISITIONS, "Your force has no one capable of acquiring equipment.");
-            return sList;
+            return shoppingList;
         }
 
-        // we are shopping by planets, so more involved
-        List<IAcquisitionWork> currentList = sList.getShoppingList();
+        List<IAcquisitionWork> currentList = shoppingList.getShoppingList();
         LocalDate currentDate = getLocalDate();
 
-        // a list of items than can be taken out of the search and put back on the
-        // shopping list
+        // items taken out of the search for the day (impossible anywhere, or unaffordable) and put back afterward
         List<IAcquisitionWork> shelvedItems = new ArrayList<>();
         // items whose target number was out of someone's reach on some planet
         Set<IAcquisitionWork> outOfReachItems = new HashSet<>();
+        // items someone searched for on every world in range, rolling for them or being refused somewhere
+        Set<IAcquisitionWork> searchedItems = Collections.newSetFromMap(new IdentityHashMap<>());
 
-        // find planets within a certain radius - the function will weed out dead
-        // planets
-        List<PlanetarySystem> systems = this.systemsInstance
-                                              .getShoppingSystems(getCurrentSystem(),
-                                                    getCampaignOptions().get(CampaignOption.MAX_JUMPS_PLANETARY_ACQUISITION),
-                                                    currentDate);
+        // each item is searched for around the place it is delivered to; the same origin shares one search area
+        Map<IAcquisitionWork, PlanetarySystem> originByItem = new IdentityHashMap<>();
+        Map<PlanetarySystem, List<PlanetarySystem>> systemsByOrigin = new LinkedHashMap<>();
+        for (IAcquisitionWork shoppingItem : currentList) {
+            PlanetarySystem origin = getPlanetaryAcquisitionOrigin(shoppingItem);
+            originByItem.put(shoppingItem, origin);
+            if (origin != null) {
+                systemsByOrigin.computeIfAbsent(origin, this::getPlanetaryAcquisitionSystems);
+            }
+        }
 
         for (Person person : logisticsPersonnel) {
             if (currentList.isEmpty()) {
@@ -2313,125 +2434,186 @@ public class Campaign implements ITechManager {
             }
 
             String personTitle = person.getHyperlinkedFullTitle() + ' ';
-
-            for (PlanetarySystem system : systems) {
-                if (currentList.isEmpty()) {
-                    // Nothing left to shop for!
-                    break;
+            List<IAcquisitionWork> dueItems = new ArrayList<>();
+            for (IAcquisitionWork shoppingItem : currentList) {
+                if (shoppingItem.getDaysToWait() <= 0) {
+                    dueItems.add(shoppingItem);
                 }
+            }
+            Set<IAcquisitionWork> rolledOrRefusedItems = Collections.newSetFromMap(new IdentityHashMap<>());
+            boolean hasRunOutOfAttempts = false;
 
-                List<IAcquisitionWork> remainingItems = new ArrayList<>();
-
-                // loop through shopping list. If it's time to check, then check as appropriate.
-                // Items not
-                // found get added to the remaining item list. Rotate through personnel
-                boolean done = false;
-                for (IAcquisitionWork shoppingItem : currentList) {
-                    if (!canAcquireParts(person)) {
-                        remainingItems.add(shoppingItem);
-                        done = true;
-                        continue;
+            searchAreas:
+            for (Map.Entry<PlanetarySystem, List<PlanetarySystem>> searchArea : systemsByOrigin.entrySet()) {
+                PlanetarySystem origin = searchArea.getKey();
+                for (PlanetarySystem system : searchArea.getValue()) {
+                    if (currentList.isEmpty()) {
+                        // Nothing left to shop for!
+                        break searchAreas;
                     }
 
-                    if (shoppingItem.getDaysToWait() <= 0) {
-                        AcquisitionContactResult contact = findContactForAcquisition(shoppingItem, person, system);
-                        PartAcquisitionResult result = contact.result();
-                        if (result == PartAcquisitionResult.Success) {
-                            int transitTime = calculatePartTransitTime(system);
-
-                            PersonnelOptions options = person.getOptions();
-                            double logisticianModifier = options.booleanOption(ADMIN_LOGISTICIAN) ? 0.9 : 1.0;
-                            transitTime = (int) Math.round(transitTime * logisticianModifier);
-
-                            String deliveryReport = "";
-                            if (getCampaignOptions().get(CampaignOption.USE_MARGIN_OF_SUCCESS_DELIVERY)) {
-                                int deliveryMargin = contact.deliveryMarginOfSuccess();
-                                int reducedTransitTime = AcquisitionDeliveryTime.applyMarginOfSuccess(transitTime,
-                                      deliveryMargin);
-                                // Rounding can leave short deliveries unchanged, so only report a real reduction
-                                if (reducedTransitTime < transitTime) {
-                                    deliveryReport = AcquisitionDeliveryTime.getDeliveryReport(deliveryMargin);
-                                }
-                                transitTime = reducedTransitTime;
-                            }
-
-                            int requestedQuantity = shoppingItem.getQuantity();
-                            int totalQuantity = 0;
-                            // the contact roll used this same target number, so it cannot be out of reach here
-                            while (shoppingItem.getQuantity() > 0 &&
-                                         canAcquireParts(person) &&
-                                         acquireEquipment(shoppingItem, person, system, transitTime)) {
-                                totalQuantity++;
-                            }
-                            // A bulk infantry order is filled by a single roll; report the full amount delivered.
-                            if (shoppingItem.isBulkAcquisition()) {
-                                totalQuantity = requestedQuantity - shoppingItem.getQuantity();
-                            }
-                            if (totalQuantity > 0) {
-                                addReport(ACQUISITIONS, personTitle +
-                                                              "<font color='" +
-                                                              ReportingUtilities.getPositiveColor() +
-                                                              "'><b> found " +
-                                                              shoppingItem.getQuantityName(totalQuantity) +
-                                                              " on " +
-                                                              system.getPrintableName(currentDate) +
-                                                              ". Delivery in " +
-                                                              transitTime +
-                                                              " days.</b></font> " +
-                                                              deliveryReport);
-                            }
-                        } else if (result == PartAcquisitionResult.PartInherentFailure) {
-                            shelvedItems.add(shoppingItem);
-                            continue;
-                        } else if (result == PartAcquisitionResult.OutOfReach) {
-                            // leave the wait alone so a better procurer, or a better planet, can still try
-                            outOfReachItems.add(shoppingItem);
-                        }
-                    }
-
-                    // if we didn't find everything on this planet, then add to the remaining list
-                    if (shoppingItem.getQuantity() > 0 || shoppingItem.getDaysToWait() > 0) {
-                        // if we can't afford it, then don't keep searching for it on other planets
-                        if (!canPayFor(shoppingItem)) {
-                            if (!getCampaignOptions().get(CampaignOption.PLANET_ACQUISITION_VERBOSE)) {
-                                addReport(FINANCES, "<font color='" +
-                                                          ReportingUtilities.getNegativeColor() +
-                                                          "'><b>You cannot afford to purchase another " +
-                                                          shoppingItem.getAcquisitionName() +
-                                                          "</b></font>");
-                            }
-                            shelvedItems.add(shoppingItem);
-                        } else {
+                    List<IAcquisitionWork> remainingItems = new ArrayList<>();
+                    for (IAcquisitionWork shoppingItem : currentList) {
+                        if (!Objects.equals(originByItem.get(shoppingItem), origin)) {
+                            // this world is searched for orders delivered somewhere else
                             remainingItems.add(shoppingItem);
+                            continue;
+                        }
+
+                        if (!canAcquireParts(person)) {
+                            remainingItems.add(shoppingItem);
+                            hasRunOutOfAttempts = true;
+                            continue;
+                        }
+
+                        if (shoppingItem.getDaysToWait() <= 0) {
+                            AcquisitionContactResult contact = findContactForAcquisition(shoppingItem, person, system);
+                            PartAcquisitionResult result = contact.result();
+                            if (result == PartAcquisitionResult.Success) {
+                                rolledOrRefusedItems.add(shoppingItem);
+                                buyFromContact(shoppingItem, person, personTitle, system, origin,
+                                      contact.deliveryMarginOfSuccess(), currentDate);
+                            } else if (result == PartAcquisitionResult.PartInherentFailure) {
+                                shelvedItems.add(shoppingItem);
+                                continue;
+                            } else if (result == PartAcquisitionResult.OutOfReach) {
+                                // leave the wait alone so a better procurer, or a better planet, can still try
+                                outOfReachItems.add(shoppingItem);
+                            } else {
+                                rolledOrRefusedItems.add(shoppingItem);
+                            }
+                        }
+
+                        // if we didn't find everything on this planet, then add to the remaining list
+                        if (shoppingItem.getQuantity() > 0 || shoppingItem.getDaysToWait() > 0) {
+                            // if we can't afford it, then don't keep searching for it on other planets
+                            if (!canPayFor(shoppingItem)) {
+                                if (!getCampaignOptions().get(CampaignOption.PLANET_ACQUISITION_VERBOSE)) {
+                                    addReport(FINANCES, "<font color='" +
+                                                              ReportingUtilities.getNegativeColor() +
+                                                              "'><b>You cannot afford to purchase another " +
+                                                              shoppingItem.getAcquisitionName() +
+                                                              "</b></font>");
+                                }
+                                shelvedItems.add(shoppingItem);
+                            } else {
+                                remainingItems.add(shoppingItem);
+                            }
                         }
                     }
+
+                    // we are done with this planet. replace our current list with the remaining items
+                    currentList = remainingItems;
+
+                    if (hasRunOutOfAttempts) {
+                        break searchAreas;
+                    }
                 }
+            }
 
-                // we are done with this planet. replace our current list with the remaining
-                // items
-                currentList = remainingItems;
-
-                if (done) {
-                    break;
+            // a person who ran out of attempts did not finish searching, so what they left stays due
+            if (!hasRunOutOfAttempts) {
+                for (IAcquisitionWork shoppingItem : dueItems) {
+                    if (rolledOrRefusedItems.contains(shoppingItem)) {
+                        searchedItems.add(shoppingItem);
+                    }
                 }
             }
         }
 
         // shelved items were impossible or unaffordable anyway, so they stay out of the out-of-reach report
-        reportItemsOutOfReach(currentList, outOfReachItems, logisticsPersonnel, systems);
+        reportItemsOutOfReach(currentList, outOfReachItems, logisticsPersonnel,
+              shoppingItem -> {
+                  PlanetarySystem origin = originByItem.get(shoppingItem);
+                  return (origin == null) ? List.of() : systemsByOrigin.get(origin);
+              });
 
-        // add shelved items back to the current list
-        currentList.addAll(shelvedItems);
-
-        // loop through and reset waiting time on all items on the remaining shopping
-        // list if they have no waiting time left
+        // an item searched for on every world in range failed there, and one with no inhabited world in range has
+        // nowhere to be found, so both wait out the period; one nobody finished searching for stays due
         for (IAcquisitionWork shoppingItem : currentList) {
+            PlanetarySystem origin = originByItem.get(shoppingItem);
+            boolean hasNoWorldInRange = (origin == null) || systemsByOrigin.get(origin).isEmpty();
+            if ((shoppingItem.getDaysToWait() <= 0) &&
+                      (searchedItems.contains(shoppingItem) || hasNoWorldInRange)) {
+                shoppingItem.resetDaysToWait();
+            }
+        }
+        // shelved items were impossible or unaffordable, which counts as a failure
+        for (IAcquisitionWork shoppingItem : shelvedItems) {
             if (shoppingItem.getDaysToWait() <= 0) {
                 shoppingItem.resetDaysToWait();
             }
         }
+        currentList.addAll(shelvedItems);
 
         return new ForceShoppingList(currentList);
+    }
+
+    /**
+     * Buys as many of {@code shoppingItem} as {@code person} can from a contact they found on {@code system}, and
+     * reports what they found.
+     *
+     * @param shoppingItem            the order
+     * @param person                  who found the contact
+     * @param personTitle             {@code person}'s linked title for the report
+     * @param system                  where the contact is
+     * @param origin                  where the order is delivered to
+     * @param deliveryMarginOfSuccess the Margin of Success of the contact roll
+     * @param currentDate             today
+     */
+    private void buyFromContact(IAcquisitionWork shoppingItem, Person person, String personTitle,
+          PlanetarySystem system, PlanetarySystem origin, int deliveryMarginOfSuccess, LocalDate currentDate) {
+        int transitTime = applyLogistician(person, calculatePartTransitTime(system, origin));
+
+        String deliveryReport = "";
+        if (getCampaignOptions().get(CampaignOption.USE_MARGIN_OF_SUCCESS_DELIVERY)) {
+            int reducedTransitTime = AcquisitionDeliveryTime.applyMarginOfSuccess(transitTime,
+                  deliveryMarginOfSuccess);
+            // Rounding can leave short deliveries unchanged, so only report a real reduction
+            if (reducedTransitTime < transitTime) {
+                deliveryReport = AcquisitionDeliveryTime.getDeliveryReport(deliveryMarginOfSuccess);
+            }
+            transitTime = reducedTransitTime;
+        }
+
+        int requestedQuantity = shoppingItem.getQuantity();
+        int totalQuantity = 0;
+        // the contact roll used this same target number, so it cannot be out of reach here
+        while (shoppingItem.getQuantity() > 0 &&
+                     canAcquireParts(person) &&
+                     acquireEquipment(shoppingItem, person, system, transitTime)) {
+            totalQuantity++;
+        }
+        // A bulk infantry order is filled by a single roll; report the full amount delivered.
+        if (shoppingItem.isBulkAcquisition()) {
+            totalQuantity = requestedQuantity - shoppingItem.getQuantity();
+        }
+        if (totalQuantity > 0) {
+            addReport(ACQUISITIONS, personTitle +
+                                          "<font color='" +
+                                          ReportingUtilities.getPositiveColor() +
+                                          "'><b> found " +
+                                          shoppingItem.getQuantityName(totalQuantity) +
+                                          " on " +
+                                          system.getPrintableName(currentDate) +
+                                          ". Delivery in " +
+                                          transitTime +
+                                          " days.</b></font> " +
+                                          deliveryReport);
+        }
+    }
+
+    /**
+     * @param person      who found the item, or {@code null} for an automatic acquisition
+     * @param transitDays the delivery time, in days
+     *
+     * @return the delivery time, cut by 10% when {@code person} has the Logistician special ability
+     */
+    private static int applyLogistician(@Nullable Person person, int transitDays) {
+        if ((person == null) || !person.getOptions().booleanOption(ADMIN_LOGISTICIAN)) {
+            return transitDays;
+        }
+        return (int) Math.round(transitDays * LOGISTICIAN_DELIVERY_MULTIPLIER);
     }
 
     /**
@@ -2687,7 +2869,7 @@ public class Campaign implements ITechManager {
 
             String deliveryReport = "";
             if (transitDays < 0) {
-                transitDays = calculatePartTransitTime(acquisition.getAvailability());
+                transitDays = applyLogistician(person, calculatePartTransitTime(acquisition.getAvailability()));
                 // Under Planetary Acquisition the contact roll has already set (and shortened) the delivery time
                 if (campaignOptions.get(CampaignOption.USE_MARGIN_OF_SUCCESS_DELIVERY)) {
                     int deliveryMargin = AcquisitionDeliveryTime.getDeliveryMarginOfSuccess(skillCheck,
@@ -2816,7 +2998,8 @@ public class Campaign implements ITechManager {
             int minutes = Math.min(tech.getMinutesLeft(), unit.getMothballTime());
 
             // check AsTech time
-            if (!unit.isSelfCrewed() && getPlayerForce().getHumanResources().getAsTechPoolMinutes() < minutes * 6) {
+            if (!unit.isSelfCrewed() &&
+                      getPlayerForce().getHumanResources().getAsTechPoolMinutes(this, unit) < minutes * 6) {
                 // uh-oh
                 addReport(TECHNICAL, String.format(resources.getString("notEnoughAstechTime.mothballing"),
                       unit.getHyperlinkedName()));
@@ -2827,8 +3010,7 @@ public class Campaign implements ITechManager {
 
             tech.setMinutesLeft(tech.getMinutesLeft() - minutes);
             if (!unit.isSelfCrewed()) {
-                getPlayerForce().getHumanResources()
-                      .setAsTechPoolMinutes(getPlayerForce().getHumanResources().getAsTechPoolMinutes() - 6 * minutes);
+                getPlayerForce().getHumanResources().spendAsTechTime(this, unit, 6 * minutes);
             }
 
             report = String.format(resources.getString("timeSpent.mothballing.tech"),
@@ -2903,7 +3085,8 @@ public class Campaign implements ITechManager {
             int minutes = Math.min(tech.getMinutesLeft(), unit.getMothballTime());
 
             // check AsTech time
-            if (!unit.isSelfCrewed() && getPlayerForce().getHumanResources().getAsTechPoolMinutes() < minutes * 6) {
+            if (!unit.isSelfCrewed() &&
+                      getPlayerForce().getHumanResources().getAsTechPoolMinutes(this, unit) < minutes * 6) {
                 // uh-oh
                 addReport(TECHNICAL, String.format(resources.getString("notEnoughAstechTime.activation"),
                       unit.getHyperlinkedName()));
@@ -2914,8 +3097,7 @@ public class Campaign implements ITechManager {
 
             tech.setMinutesLeft(tech.getMinutesLeft() - minutes);
             if (!unit.isSelfCrewed()) {
-                getPlayerForce().getHumanResources()
-                      .setAsTechPoolMinutes(getPlayerForce().getHumanResources().getAsTechPoolMinutes() - 6 * minutes);
+                getPlayerForce().getHumanResources().spendAsTechTime(this, unit, 6 * minutes);
             }
 
             report = String.format(resources.getString("timeSpent.activation.tech"),
@@ -3136,8 +3318,7 @@ public class Campaign implements ITechManager {
             report += " on " + partWork.getUnit().getName();
         }
 
-        RepairAsTechTime asTechTime = new RepairAsTechTime(getPlayerForce().getHumanResources(), isOvertimeAllowed(),
-              getCampaignOptions());
+        RepairAsTechTime asTechTime = new RepairAsTechTime(this);
         int minutes = partWork.getTimeLeft();
         int minutesUsed = minutes;
         boolean usedOvertime = false;
@@ -3436,10 +3617,9 @@ public class Campaign implements ITechManager {
      * Checks if a new mercenary organization is starting up in the current game year, and, if so, triggers a welcome
      * dialog introducing the organization's representative.
      *
-     * <p>This method examines a prioritized list of known mercenary-related factions for their respective founding
-     * (start) years matching the current year. The list is evaluated in the following order: Mercenary Review Board
-     * (MRB), Mercenary Review Bonding Commission (MRBC), Mercenary Bonding Authority (MBA), and Mercenary Guild (MG),
-     * with MG as the default fallback. If a matching faction is found (and is recognized as a mercenary organization),
+     * <p>This method looks for the mercenary organization founded in the current year, or, if
+     * {@code bypassStartYear} is set, the organization active this year ({@link Faction#getActiveMercenaryOrganization}),
+     * with the Mercenary Guild (MG) as the default fallback. If a matching faction is found (and is recognized as a mercenary organization),
      * it generates an appropriate speaker (as either a merchant or military liaison, depending on the faction) and
      * opens a welcome dialog for the player.</p>
      *
@@ -3455,20 +3635,15 @@ public class Campaign implements ITechManager {
     public void checkForNewMercenaryOrganizationStartUp(boolean bypassStartYear, boolean isStartUp) {
         Factions factions = Factions.getInstance();
         int currentYear = getGameYear();
-        Faction[] possibleFactions = new Faction[] {
-              factions.getFaction("MRB"),
-              factions.getFaction("MRBC"),
-              factions.getFaction("MBA"),
-              factions.getFaction("MG")
-        };
 
+        // Use the same organization that contracts update Regard with, so the two never disagree
         Faction chosenFaction = null;
-        for (Faction faction : possibleFactions) {
-            if (faction != null) {
-                boolean isValidInYear = bypassStartYear && faction.validIn(currentYear);
-                boolean isFoundedInYear = !bypassStartYear && faction.getStartYear() == currentYear;
-
-                if (isValidInYear || isFoundedInYear) {
+        if (bypassStartYear) {
+            chosenFaction = Faction.getActiveMercenaryOrganization(currentYear);
+        } else {
+            for (String code : Faction.MERCENARY_ORGANIZATION_CODES) {
+                Faction faction = factions.getFaction(code);
+                if ((faction != null) && (faction.getStartYear() == currentYear)) {
                     chosenFaction = faction;
                     break;
                 }
@@ -3612,7 +3787,8 @@ public class Campaign implements ITechManager {
                 return base.getBaseHangar();
             }
         }
-        return getPlayerForce().getHangar();
+        LocalHangar detachmentHangar = getPlayerForce().findHangarHolding(unit.getId());
+        return (detachmentHangar != null) ? detachmentHangar : getPlayerForce().getHangar();
     }
 
     public void removeScenario(final Scenario scenario) {
@@ -3671,7 +3847,8 @@ public class Campaign implements ITechManager {
         List<Part> partsToRemove = new ArrayList<>();
         Set<Unit> unitsToCheck = new HashSet<>();
 
-        for (Part part : getParts()) {
+        // Bases keep units and parts too, and theirs need restoring as much as the main force's
+        for (Part part : getAllParts()) {
             if (part instanceof EquipmentPart) {
                 ((EquipmentPart) part).restore();
                 if (null == ((EquipmentPart) part).getType()) {
@@ -3691,10 +3868,11 @@ public class Campaign implements ITechManager {
             if (remove.getUnit() != null) {
                 unitsToCheck.add(remove.getUnit());
             }
+            // The main warehouse hands a part kept at a base over to that base's warehouse
             getPlayerForce().getWarehouse().removePart(remove);
         }
 
-        for (Unit unit : getUnits()) {
+        for (Unit unit : getAllUnits()) {
             if (null != unit.getEntity()) {
                 unit.getEntity().setOwner(player);
                 unit.getEntity().setGame(game);
@@ -3718,20 +3896,11 @@ public class Campaign implements ITechManager {
 
         getPlayerForce().getShoppingList().restore();
 
-        if (getCampaignOptions().isUseStratCon()) {
-            RandomFactionGenerator.getInstance().startup(this);
+        RandomFactionGenerator.getInstance().startup(this);
 
-            int loops = 0;
-            while (!RandomUnitGenerator.getInstance().isInitialized()) {
-                try {
-                    Thread.sleep(50);
-                    if (++loops > 20) {
-                        // Wait for up to a second
-                        break;
-                    }
-                } catch (InterruptedException ignore) {
-                }
-            }
+        if (getCampaignOptions().isUseStratCon()) {
+            // Starts loading the RATs in the background; RandomUnitGenerator#generate waits for them itself
+            RandomUnitGenerator.getInstance();
         }
     }
 
@@ -3739,8 +3908,12 @@ public class Campaign implements ITechManager {
      * Cleans incongruent data present in the campaign
      */
     public void cleanUp() {
+        // Repairs campaigns saved with a personnel market that does not match their options, such as those started from
+        // the New Player Quickstart, which left the campaign with the disabled market
+        NewPersonnelMarket.ensureMarketStyle(this, campaignOptions.get(CampaignOption.PERSONNEL_MARKET_STYLE));
+
         // Cleans non-existing spouses
-        for (Person person : getPlayerForce().getPersonnel().values()) {
+        for (Person person : getPlayerForce().allPersonnel()) {
             if (person.getGenealogy().hasSpouse()) {
                 final UUID id1 = person.getGenealogy().getSpouse().getId();
                 if (getPlayerForce().getHumanResources().getPerson(id1) == null) {
@@ -3755,7 +3928,8 @@ public class Campaign implements ITechManager {
             List<UUID> orphanFormationUnitIDs = new ArrayList<>();
 
             for (UUID unitID : formation.getUnits()) {
-                if (getPlayerForce().getHangar().getUnit(unitID) == null) {
+                // A unit kept at a base still belongs to its formation, so look in every hangar
+                if (getUnit(unitID) == null) {
                     orphanFormationUnitIDs.add(unitID);
                 }
             }
@@ -3772,7 +3946,7 @@ public class Campaign implements ITechManager {
         }
 
         // clean up units that are assigned to non-existing scenarios
-        for (Unit unit : this.getUnits()) {
+        for (Unit unit : getAllUnits()) {
             int scenarioId = unit.getScenarioId();
             if ((scenarioId != Scenario.S_DEFAULT_ID) && (getScenario(scenarioId) == null)) {
                 unit.setScenarioId(Scenario.S_DEFAULT_ID);
@@ -3811,7 +3985,7 @@ public class Campaign implements ITechManager {
      * @since 0.50.07
      */
     public boolean isPirateCampaign() {
-        return getPlayerForce().getFaction().getShortName().equals(PIRATE_FACTION_CODE);
+        return getPlayerForce().getFaction().isPirateOrBanditCaste();
     }
 
     /**
@@ -3903,18 +4077,25 @@ public class Campaign implements ITechManager {
 
     public void addFunds(final TransactionType type, final Money quantity, @Nullable String description) {
         if ((description == null) || description.isEmpty()) {
-            description = "Rich Uncle";
+            description = getTextAt(RESOURCE_BUNDLE, "funds.defaultDescription");
         }
         playerForce.addFunds(type, getLocalDate(), quantity, description);
-        addReport(FINANCES, "Funds added : " + quantity.toAmountAndSymbolString() + " (" + description + ')');
+        if (quantity.isNegative()) {
+            addReport(FINANCES, getFormattedTextAt(RESOURCE_BUNDLE, "funds.removed.report",
+                  quantity.absolute().toAmountAndSymbolString(), description));
+        } else {
+            addReport(FINANCES, getFormattedTextAt(RESOURCE_BUNDLE, "funds.added.report",
+                  quantity.toAmountAndSymbolString(), description));
+        }
     }
 
     public void removeFunds(final TransactionType type, final Money quantity, @Nullable String description) {
         if ((description == null) || description.isEmpty()) {
-            description = "Rich Uncle";
+            description = getTextAt(RESOURCE_BUNDLE, "funds.defaultDescription");
         }
         playerForce.removeFunds(type, getLocalDate(), quantity, description);
-        addReport(FINANCES, "Funds removed : " + quantity.toAmountAndSymbolString() + " (" + description + ')');
+        addReport(FINANCES, getFormattedTextAt(RESOURCE_BUNDLE, "funds.removed.report",
+              quantity.toAmountAndSymbolString(), description));
     }
 
     public CampaignOptions getCampaignOptions() {
@@ -3935,6 +4116,11 @@ public class Campaign implements ITechManager {
         campaignOptions = options;
         // Keep the player force's ForceOptions pass-through pointed at the current campaign options.
         playerForce.getForceOptions().setCampaignOptions(options);
+        // Contracts hold their own reference to the options so their term getters can apply the per-term multipliers.
+        // Repoint them all, or they keep reading the replaced object: on load the contracts are read (inside <info>)
+        // before <campaignOptions>, so without this they would apply the default multipliers (issue #11104).
+        contractHistory.contractHistory().values().forEach(contract -> contract.setCampaignOptions(options));
+        playerForce.getContractMarket().setCampaignOptions(options);
 
         // If blob crew was disabled for a specific role, clear only that role's blob crew
         if (infantryWasEnabled && !options.get(CampaignOption.USE_BLOB_INFANTRY)) {
@@ -4024,14 +4210,29 @@ public class Campaign implements ITechManager {
         this.lifePathLibrary = lifePathLibrary;
     }
 
+    /**
+     * Builds the opening {@code campaign} tag of a save, recording the version and release channel that wrote it.
+     *
+     * @param version the version writing the save
+     * @param channel the release channel of the build writing the save, or {@code null} for a development build, in
+     *                which case the {@code channel} attribute is left out
+     *
+     * @return the tag, ending in a newline
+     */
+    static String campaignOpenTag(Version version, @Nullable ReleaseChannel channel) {
+        return "<campaign version=\"" + MHQXMLUtility.escape(version.toString()) + '"'
+              + ((channel == null) ? "" : " channel=\"" + channel.getKey() + '"') + ">\n";
+    }
+
     public void writeToXML(final PrintWriter writer, boolean isBugReportPrep) {
         int indent = 0;
 
         // File header
         writer.println("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
 
-        // Start the XML root.
-        MHQXMLUtility.writeSimpleXMLOpenTag(writer, indent++, "campaign", "version", MHQConstants.VERSION);
+        // Start the XML root. The release channel cannot be derived from the version, so it is saved alongside it.
+        writer.print(campaignOpenTag(MHQConstants.VERSION, Version.getBuildChannel()));
+        indent++;
         MHQXMLUtility.writeSimpleXMLOpenTag(writer, indent++, "pastVersions");
         for (final Version pastVersion : pastVersions) {
             MHQXMLUtility.writeSimpleXMLTag(writer, indent, "pastVersion", pastVersion.toString());
@@ -4237,7 +4438,7 @@ public class Campaign implements ITechManager {
      * is turning a unit into, so that a save carries everything needed to load it on another machine.
      */
     private Set<String> collectDesignNamesOfAllUnits() {
-        List<Unit> units = new ArrayList<>(getPlayerForce().getHangar().getUnits());
+        List<Unit> units = new ArrayList<>(getPlayerForce().allUnits());
         for (PlayerBase base : getCampaignLocationManager().getPlayerBases()) {
             units.addAll(base.getBaseHangar().getUnits());
         }
@@ -4766,7 +4967,7 @@ public class Campaign implements ITechManager {
             return new TargetRoll(TargetRoll.IMPOSSIBLE, "Already being worked on by another team");
         } else if (RepairTechEligibility.isBusyWithAnotherRefit(this, partWork, tech)) {
             return new TargetRoll(TargetRoll.IMPOSSIBLE, getFormattedTextAt(RESOURCE_BUNDLE, "refit.techBusy",
-                  getPlayerForce().getHumanResources().findUnitRefitBy(getPlayerForce().getHangar(), tech).getName()));
+                  RepairTechEligibility.findUnitRefitBy(this, tech).getName()));
         } else if (skill == null) {
             return new TargetRoll(TargetRoll.IMPOSSIBLE, "Assigned tech does not have the right skills");
         } else if (EquipmentKitCatalog.isToolKitRequired(getCampaignOptions(), partWork.getUnit()) &&
@@ -4887,13 +5088,17 @@ public class Campaign implements ITechManager {
         if ((partWork.getUnit() != null) && partWork.getUnit().isSelfCrewed()) {
             helpMod = getShorthandedModForCrews(partWork.getUnit().getEntity().getCrew());
         } else {
+            // Only the AsTechs where the work is done can help
+            final ILocation workSite = RepairLocationCheck.findWorkSite(partWork);
             final int helpers = getPlayerForce().getHumanResources().getAvailableAsTechs(minutes,
                   isOvertime,
                   isOvertimeAllowed(),
-                  getCampaignOptions());
+                  this,
+                  workSite);
             helpMod = getShorthandedMod(helpers, false);
             // we may have just gone overtime with our helpers
-            if (!isOvertime && getPlayerForce().getHumanResources().getAsTechPoolMinutes() < (minutes * helpers)) {
+            if (!isOvertime &&
+                      getPlayerForce().getHumanResources().getAsTechPoolMinutes(this, workSite) < (minutes * helpers)) {
                 target.addModifier(3, "overtime astechs");
             }
         }
@@ -5140,80 +5345,12 @@ public class Campaign implements ITechManager {
         }
     }
 
+    /**
+     * @return the number of AsTechs with the main force, including the temporary AsTechs, whose time makes up its
+     *       AsTech pool
+     */
     public int getNumberAsTechs() {
-        return getNumberPrimaryAsTechs() + getNumberSecondaryAsTechs();
-    }
-
-    /**
-     * Calculates the total number of primary AsTechs available in the campaign.
-     *
-     * <p>This method iterates through all active personnel whose <b>primary role</b> is AsTech, who are not
-     * currently deployed, and are employed. For each such person, if the campaign option {@code isUseUsefulAsTechs} is
-     * enabled, their total skill level in {@link SkillType#S_ASTECH} is added; otherwise, each person simply counts as
-     * one AsTech regardless of skill.</p>
-     *
-     * @return the total number of primary AsTechs in the campaign
-     */
-    public int getNumberPrimaryAsTechs() {
-        boolean isUseUsefulAsTechs = getCampaignOptions().get(CampaignOption.USE_USEFUL_AS_TECHS);
-
-        int asTechs = getPlayerForce().getHumanResources().getTemporaryAsTechPool();
-
-        for (Person person : getPlayerForce().getHumanResources().getActivePersonnel(false, false)) {
-            if (person.getPrimaryRole().isAstech() && !person.isDeployed() && person.isEmployed()) {
-                // All skilled assistants contribute 1 to the pool, regardless of skill level
-                asTechs++;
-
-                // They then contribution additional 'assistants' to the pool based on their skill level
-                asTechs += isUseUsefulAsTechs ? getAdvancedAsTechContribution(person) : 0;
-            }
-        }
-
-        return asTechs;
-    }
-
-    /**
-     * Calculates the individual AsTech contribution for a person based on their {@link SkillType#S_ASTECH} skill.
-     *
-     * <p>If the person has the {@link SkillType#S_ASTECH} skill, this returns their total skill level considering
-     * all modifiers. If the skill is absent, returns {@code 0}.</p>
-     *
-     * @param person the {@link Person} whose contribution is to be calculated
-     *
-     * @return the total skill level for {@link SkillType#S_ASTECH}, or {@code 0} if not present
-     *
-     * @since 0.50.07
-     */
-    private static int getAdvancedAsTechContribution(Person person) {
-        return person.getAdvancedAsTechContribution();
-    }
-
-    /**
-     * Calculates the total number of secondary AsTechs available in the campaign.
-     *
-     * <p>This method iterates through all active personnel whose <b>secondary role</b> is AsTech, who are not
-     * currently deployed, and are employed. For each such person, if the campaign option {@code isUseUsefulAsTechs} is
-     * enabled, their total skill level in {@link SkillType#S_ASTECH} is added; otherwise, each person simply counts as
-     * one AsTech regardless of skill.</p>
-     *
-     * @return the total number of secondary AsTechs in the campaign
-     */
-    public int getNumberSecondaryAsTechs() {
-        boolean isUseUsefulAsTechs = getCampaignOptions().get(CampaignOption.USE_USEFUL_AS_TECHS);
-
-        int asTechs = 0;
-
-        for (Person person : getPlayerForce().getHumanResources().getActivePersonnel(false, false)) {
-            if (person.getSecondaryRole().isAstech() && !person.isDeployed() && person.isEmployed()) {
-                // All skilled assistants contribute 1 to the pool, regardless of skill level
-                asTechs++;
-
-                // They then contribution additional 'assistants' to the pool based on their skill level
-                asTechs += isUseUsefulAsTechs ? getAdvancedAsTechContribution(person) : 0;
-            }
-        }
-
-        return asTechs;
+        return getPlayerForce().getHumanResources().getNumberAsTechsAt(this, null);
     }
 
     public int getShorthandedMod(int availableHelp, boolean medicalStaff) {
@@ -5248,11 +5385,27 @@ public class Campaign implements ITechManager {
         }
     }
 
-    public int getMedicsPerDoctor() {
-        int numDocs = getPlayerForce().getHumanResources().getDoctors().size();
-        int numMedics = getNumberMedics();
+    /**
+     * Medics only help the doctors at their own place, so a base's doctors share the base's medics and the main
+     * force's doctors share the main force's medics and the temporary medic pool, which stays with the main force.
+     *
+     * @param where a doctor or patient, whose place decides which doctors and medics count
+     *
+     * @return how many medics each doctor at that place has to help them, at most 4
+     */
+    public int getMedicsPerDoctor(ILocation where) {
+        int numDocs = 0;
+        for (Person doctor : getPlayerForce().getHumanResources().getDoctors()) {
+            if (LocationUtils.areSameEffectiveLocation(doctor, where)) {
+                numDocs++;
+            }
+        }
         if (numDocs == 0) {
             return 0;
+        }
+        int numMedics = getPermanentMedicPool(where);
+        if (LocationUtils.isWithMainForce(where, this)) {
+            numMedics += getPlayerForce().getHumanResources().getTemporaryMedicPool();
         }
         // TODO: figure out what to do with fractions
         return Math.min(numMedics / numDocs, 4);
@@ -5262,7 +5415,7 @@ public class Campaign implements ITechManager {
      * @return the number of medics in the campaign including any in the temporary medic pool
      */
     public int getNumberMedics() {
-        int permanentMedicPool = getPermanentMedicPool();
+        int permanentMedicPool = getPermanentMedicPool(null);
         return getPlayerForce().getHumanResources().getTemporaryMedicPool() + permanentMedicPool;
     }
 
@@ -5276,18 +5429,24 @@ public class Campaign implements ITechManager {
      * <p>For each eligible person, their total skill level in {@link SkillType#S_MEDTECH} (including all
      * modifiers) is added to the running total.</p>
      *
+     * @param where a person whose place the medics must be at, or {@code null} to count the medics everywhere
+     *
      * @return The total number of medics available.
      *
      * @author Illiani
      * @since 0.50.07
      */
-    private int getPermanentMedicPool() {
+    private int getPermanentMedicPool(@Nullable ILocation where) {
         final boolean isUseUsefulMedics = getCampaignOptions().get(CampaignOption.USE_USEFUL_MEDICS);
         int permanentMedicPool = 0;
 
         for (Person person : getPlayerForce().getHumanResources().getActivePersonnel(false, false)) {
             if (person.getPrimaryRole().isMedic() || person.getSecondaryRole().isMedic()) {
                 if (person.isDeployed()) {
+                    continue;
+                }
+
+                if ((where != null) && !LocationUtils.areSameEffectiveLocation(person, where)) {
                     continue;
                 }
 
@@ -5691,9 +5850,9 @@ public class Campaign implements ITechManager {
             return Money.zero();
         }
 
-        Money routedPayout = mission.getRoutPayout();
-        if (routedPayout != null) {
-            return routedPayout;
+        Money finalPayout = mission.getFinalPayout();
+        if (finalPayout != null) {
+            return finalPayout;
         }
 
         return mission.getMonthlyPayOut().multipliedBy(mission.getMonthsLeft(getLocalDate()));
@@ -5801,18 +5960,31 @@ public class Campaign implements ITechManager {
      * @return the number of days that supplies will take to arrive.
      */
     public int calculatePartTransitTime(PlanetarySystem system) {
+        return calculatePartTransitTime(system, getCurrentSystem());
+    }
+
+    /**
+     * As {@link #calculatePartTransitTime(PlanetarySystem)}, for supplies delivered to {@code destination} rather than
+     * to the force, such as an order for a base.
+     *
+     * @param system      the system the supplies are shipping from
+     * @param destination the system the supplies are delivered to
+     *
+     * @return the number of days that supplies will take to arrive
+     */
+    public int calculatePartTransitTime(PlanetarySystem system, PlanetarySystem destination) {
         // calculate number of jumps by light year distance as the crow flies divided by
         // 30
         // the basic formula assumes 7 days per jump + system transit time on each side
         // + random days equal
         // to (1 + number of jumps) d6
-        double distance = system.getDistanceTo(getCurrentSystem());
+        double distance = system.getDistanceTo(destination);
         // calculate number of jumps by dividing by 30
         int jumps = (int) Math.ceil(distance / 30.0);
         // you need a recharge except for the first jump
         int recharges = max(jumps - 1, 0);
         // if you are delivering from the same planet then no transit times
-        int currentTransitTime = (distance > 0) ? (int) Math.ceil(getCurrentSystem().getTimeToJumpPoint(1.0)) : 0;
+        int currentTransitTime = (distance > 0) ? (int) Math.ceil(destination.getTimeToJumpPoint(1.0)) : 0;
         int originTransitTime = (distance > 0) ? (int) Math.ceil(system.getTimeToJumpPoint(1.0)) : 0;
 
         // CO 51 (errata) has much longer average part times.
@@ -6047,7 +6219,7 @@ public class Campaign implements ITechManager {
              * the unit was founded.
              */
             LocalDate founding = null;
-            for (Person person : getPlayerForce().getPersonnel().values()) {
+            for (Person person : getPlayerForce().allPersonnel()) {
                 for (LogEntry logEntry : person.getPersonalLog()) {
                     if ((founding == null) || logEntry.getDate().isBefore(founding)) {
                         founding = logEntry.getDate();
@@ -6059,7 +6231,7 @@ public class Campaign implements ITechManager {
              * date is one of the founding members. Also assume that MWs assigned to a non-Assault `Mek on the date
              * they joined came with that `Mek (which is a less certain assumption)
              */
-            for (Person person : getPlayerForce().getPersonnel().values()) {
+            for (Person person : getPlayerForce().allPersonnel()) {
                 LocalDate join = person.getPersonalLog()
                                        .stream()
                                        .filter(e -> e.getDesc().startsWith("Joined "))
@@ -6104,13 +6276,6 @@ public class Campaign implements ITechManager {
 
         setAtBConfig(AtBConfiguration.loadFromXml());
         RandomFactionGenerator.getInstance().startup(this);
-    }
-
-    /**
-     * Stop processing AtB events and release memory.
-     */
-    public void shutdownAtB() {
-        RandomFactionGenerator.getInstance().dispose();
     }
 
     /**
@@ -6414,7 +6579,7 @@ public class Campaign implements ITechManager {
             int id1 = combatTeam.getFormationId();
             Formation formation = getPlayerForce().getFormation(id1);
             if (formation != null) {
-                for (Unit unit : formation.getAllUnitsAsUnits(getPlayerForce().getHangar(), true)) {
+                for (Unit unit : formation.getAllUnitsAsUnits(getPlayerForce(), true)) {
                     Entity entity = unit.getEntity();
                     if (entity != null) {
                         units.add(entity);
@@ -6452,6 +6617,15 @@ public class Campaign implements ITechManager {
         Factions factions = Factions.getInstance();
 
         final String CLAN_CODE = "CLAN";
+
+        // The Bandit Caste always begins at its capital (Strana Mechty); it has no territory to search for hiring
+        // halls and no use for the mercenary/pirate starting-location choices.
+        if (getPlayerForce().getFaction().isBanditCaste()) {
+            PlanetarySystem banditCasteCapital = getPlayerForce().getFaction().getStartingPlanet(this, currentDay);
+            if (banditCasteCapital != null) {
+                return banditCasteCapital.getPrimaryPlanet();
+            }
+        }
 
         if (isMercenaryCampaign() || isPirateCampaign()) {
             return getMercenaryOrPirateStartingPlanet(factions, choice);

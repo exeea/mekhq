@@ -42,21 +42,13 @@ import static mekhq.campaign.universe.Faction.MERCENARY_FACTION_CODE;
 import static mekhq.utilities.MHQInternationalization.getText;
 import static mekhq.utilities.MHQInternationalization.getTextAt;
 
-import java.awt.BorderLayout;
-import java.awt.Color;
-import java.awt.Component;
-import java.awt.Dimension;
-import java.awt.Font;
-import java.awt.FontMetrics;
-import java.awt.GridBagConstraints;
-import java.awt.GridBagLayout;
-import java.awt.GridLayout;
-import java.awt.Insets;
+import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.io.File;
 import java.time.LocalDate;
 import java.util.*;
+import java.util.List;
 import javax.swing.*;
 import javax.swing.table.JTableHeader;
 import javax.swing.table.TableCellRenderer;
@@ -74,6 +66,7 @@ import megamek.client.ui.design.swing.TokenOptionPane;
 import megamek.client.ui.design.swing.TokenTables;
 import megamek.codeUtilities.ObjectUtility;
 import megamek.common.containers.MunitionTree;
+import megamek.common.equipment.AmmoMounted;
 import megamek.common.event.Subscribe;
 import megamek.common.game.Game;
 import megamek.common.options.OptionsConstants;
@@ -90,6 +83,7 @@ import mekhq.campaign.autoResolve.AutoResolveMethod;
 import mekhq.campaign.campaignOptions.CampaignOption;
 import mekhq.campaign.digitalGM.stratCon.StratConCampaignState;
 import mekhq.campaign.digitalGM.stratCon.StratConScenario;
+import mekhq.campaign.digitalGM.stratCon.StratConTrackState;
 import mekhq.campaign.digitalGM.stratCon.gm.MaplessStratCon;
 import mekhq.campaign.events.DeploymentChangedEvent;
 import mekhq.campaign.events.GMModeEvent;
@@ -1046,7 +1040,10 @@ public final class BriefingTab extends CampaignGuiTab {
 
         StratConCampaignState campaignState = contract.getStratConCampaignState();
         if (campaignState != null) {
-            generateDailyScenariosForTrack(getCampaign(), campaignState, contract, 1);
+            // One scenario, in a random sector
+            List<StratConTrackState> scenarioSectors = new ArrayList<>();
+            scenarioSectors.add(null);
+            generateDailyScenariosForTrack(getCampaign(), campaignState, contract, scenarioSectors);
             this.refreshAll(); // We need to refresh otherwise the scenario won't show up in the GUI
             return;
         }
@@ -1877,6 +1874,12 @@ public final class BriefingTab extends CampaignGuiTab {
             }
         }
 
+        // Reconfiguring reloads every bin, which would undo ammo already spent by scenario modifiers (e.g. the
+        // low-ammunition modifier added for low enemy morale), so remember how full each bin was beforehand.
+        List<Entity> reconfiguredEntities = new ArrayList<>(alliedEntities);
+        botTeamMappings.values().forEach(reconfiguredEntities::addAll);
+        Map<AmmoMounted, Double> depletedBinFillFractions = captureDepletedBinFillFractions(reconfiguredEntities);
+
         // Configure generated units with appropriate munitions (for BV calculations)
         TeamLoadOutGenerator tlg = new TeamLoadOutGenerator(cGame);
 
@@ -1919,6 +1922,58 @@ public final class BriefingTab extends CampaignGuiTab {
         MunitionTree mt = TeamLoadOutGenerator.generateMunitionTree(rp, alliedEntities, "");
         tlg.reconfigureEntities(alliedEntities, allyFactionCodes.get(0), mt, rp, null);
 
+        restoreDepletedBinFillFractions(depletedBinFillFractions);
+    }
+
+    /**
+     * Records how full each partially spent ammo bin is, so the depletion can be reapplied after the bins have been
+     * reloaded by the munitions autoconfiguration.
+     *
+     * @param entities the units whose ammo bins should be recorded
+     *
+     * @return the fill fraction (0 to 1) of every bin that is not full, keyed by the bin itself
+     */
+    private static Map<AmmoMounted, Double> captureDepletedBinFillFractions(List<Entity> entities) {
+        Map<AmmoMounted, Double> depletedBinFillFractions = new IdentityHashMap<>();
+        for (Entity entity : entities) {
+            for (AmmoMounted ammoBin : entity.getAmmo()) {
+                int maximumShots = getMaximumShots(entity, ammoBin);
+                if ((maximumShots > 0) && (ammoBin.getBaseShotsLeft() < maximumShots)) {
+                    depletedBinFillFractions.put(ammoBin, (double) ammoBin.getBaseShotsLeft() / maximumShots);
+                }
+            }
+        }
+        return depletedBinFillFractions;
+    }
+
+    /**
+     * Reapplies previously recorded bin fill fractions to bins that may have been reloaded since. A bin is never
+     * raised above its current count, so any lower fill the autoconfiguration chose (e.g. for pirates) is kept.
+     *
+     * @param depletedBinFillFractions the fill fraction of each depleted bin, from
+     *                                 {@link #captureDepletedBinFillFractions(List)}
+     */
+    private static void restoreDepletedBinFillFractions(Map<AmmoMounted, Double> depletedBinFillFractions) {
+        for (Map.Entry<AmmoMounted, Double> binFillFraction : depletedBinFillFractions.entrySet()) {
+            AmmoMounted ammoBin = binFillFraction.getKey();
+            int maximumShots = getMaximumShots(ammoBin.getEntity(), ammoBin);
+            int depletedShots = (int) Math.round(binFillFraction.getValue() * maximumShots);
+            ammoBin.setShotsLeft(Math.min(ammoBin.getBaseShotsLeft(), depletedShots));
+        }
+    }
+
+    /**
+     * @return how many shots the bin holds when full, using the same rules as the munitions autoconfiguration
+     */
+    private static int getMaximumShots(Entity entity, AmmoMounted ammoBin) {
+        if (entity.isBattleArmor() || entity.isProtoMek()) {
+            return ammoBin.getOriginalShots();
+        }
+        if (ammoBin.getLocation() == Entity.LOC_NONE) {
+            // One-shot launcher
+            return 1;
+        }
+        return ammoBin.getType().getShots();
     }
 
     private void joinScenario() {

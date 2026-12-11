@@ -85,6 +85,8 @@ class PersonnelEquipmentPage {
     private MMComboBox<String> cboMekWarriorDefaultKit;
     private JLabel lblVehicleCrewDefaultKit;
     private MMComboBox<String> cboVehicleCrewDefaultKit;
+    private JLabel lblSpaceCrewDefaultKit;
+    private MMComboBox<String> cboSpaceCrewDefaultKit;
     private JLabel lblAircraftDefaultKit;
     private MMComboBox<String> cboAircraftDefaultKit;
     private JCheckBox chkNpcFactionArmorKits;
@@ -127,6 +129,7 @@ class PersonnelEquipmentPage {
 
         cboMekWarriorDefaultKit = armorKitCombo("mekWarriorDefaultKit", Category.MEKWARRIOR);
         cboVehicleCrewDefaultKit = armorKitCombo("vehicleCrewDefaultKit", Category.INFANTRY);
+        cboSpaceCrewDefaultKit = armorKitCombo("spaceCrewDefaultKit", Category.SPACE_CREW);
         cboAircraftDefaultKit = armorKitCombo("aircraftDefaultKit", Category.AIRCRAFT);
         // A technician's default goes into the slot they repair from, so only kits that count as a tool kit are offered
         List<String> technicianKits = EquipmentKitCatalog.technicianOptionKitNames();
@@ -170,7 +173,7 @@ class PersonnelEquipmentPage {
     /** The General section: options that apply to every equipment kind (armor and tool kits alike). */
     private @Nonnull JPanel createGeneralPanel() {
         chkAddDefaultKitToProcurement = new CampaignOptionsCheckBox("AddDefaultKitToProcurement",
-              getMetadata(new Version(0, 51, 1)));
+              getMetadata(new Version("0.51.01.1")));
         chkAddDefaultKitToProcurement.addMouseListener(createTipPanelUpdater("AddDefaultKitToProcurement"));
 
         final SettingsFormPanel panel = new SettingsFormPanel("EquipmentGeneralPanel",
@@ -182,28 +185,35 @@ class PersonnelEquipmentPage {
     }
 
     private @Nonnull JPanel createArmorKitsPanel() {
-        lblMekWarriorDefaultKit = new CampaignOptionsLabel("MekWarriorDefaultKit", getMetadata(new Version(0, 51, 1)));
+        lblMekWarriorDefaultKit = new CampaignOptionsLabel("MekWarriorDefaultKit",
+              getMetadata(new Version("0.51.01.1")));
         lblMekWarriorDefaultKit.addMouseListener(createTipPanelUpdater("MekWarriorDefaultKit"));
         cboMekWarriorDefaultKit.addMouseListener(createTipPanelUpdater("MekWarriorDefaultKit"));
 
         lblVehicleCrewDefaultKit = new CampaignOptionsLabel("VehicleCrewDefaultKit",
-              getMetadata(new Version(0, 51, 1)));
+              getMetadata(new Version("0.51.01.1")));
         lblVehicleCrewDefaultKit.addMouseListener(createTipPanelUpdater("VehicleCrewDefaultKit"));
         cboVehicleCrewDefaultKit.addMouseListener(createTipPanelUpdater("VehicleCrewDefaultKit"));
 
-        lblAircraftDefaultKit = new CampaignOptionsLabel("AircraftDefaultKit", getMetadata(new Version(0, 51, 1)));
+        lblSpaceCrewDefaultKit = new CampaignOptionsLabel("SpaceCrewDefaultKit",
+              getMetadata(new Version("0.51.01.15")));
+        lblSpaceCrewDefaultKit.addMouseListener(createTipPanelUpdater("SpaceCrewDefaultKit"));
+        cboSpaceCrewDefaultKit.addMouseListener(createTipPanelUpdater("SpaceCrewDefaultKit"));
+
+        lblAircraftDefaultKit = new CampaignOptionsLabel("AircraftDefaultKit", getMetadata(new Version("0.51.01.1")));
         lblAircraftDefaultKit.addMouseListener(createTipPanelUpdater("AircraftDefaultKit"));
         cboAircraftDefaultKit.addMouseListener(createTipPanelUpdater("AircraftDefaultKit"));
 
-        chkNpcFactionArmorKits = new CampaignOptionsCheckBox("NpcFactionArmorKits", getMetadata(new Version(0, 51, 1)));
+        chkNpcFactionArmorKits = new CampaignOptionsCheckBox("NpcFactionArmorKits",
+              getMetadata(new Version("0.51.01.1")));
         chkNpcFactionArmorKits.addMouseListener(createTipPanelUpdater("NpcFactionArmorKits"));
 
         chkRequireMekWarriorKitToDeploy = new CampaignOptionsCheckBox("RequireMekWarriorKitToDeploy",
-              getMetadata(new Version(0, 51, 1)));
+              getMetadata(new Version("0.51.01.1")));
         chkRequireMekWarriorKitToDeploy.addMouseListener(createTipPanelUpdater("RequireMekWarriorKitToDeploy"));
 
         chkRequireAerospaceKitToDeploy = new CampaignOptionsCheckBox("RequireAerospaceKitToDeploy",
-              getMetadata(new Version(0, 51, 1)));
+              getMetadata(new Version("0.51.01.1")));
         chkRequireAerospaceKitToDeploy.addMouseListener(createTipPanelUpdater("RequireAerospaceKitToDeploy"));
 
         final SettingsFormPanel panel = new SettingsFormPanel("ArmorKitsPanel",
@@ -211,6 +221,7 @@ class PersonnelEquipmentPage {
               CONTROL_COLUMN_WIDTH);
         panel.addRow(lblMekWarriorDefaultKit, cboMekWarriorDefaultKit);
         panel.addRow(lblVehicleCrewDefaultKit, cboVehicleCrewDefaultKit);
+        panel.addRow(lblSpaceCrewDefaultKit, cboSpaceCrewDefaultKit);
         panel.addRow(lblAircraftDefaultKit, cboAircraftDefaultKit);
         panel.addCheckBox(chkNpcFactionArmorKits);
         panel.addCheckBox(chkRequireMekWarriorKitToDeploy);
@@ -221,46 +232,49 @@ class PersonnelEquipmentPage {
 
     private @Nonnull JPanel createToolKitsPanel() {
         lblMekTechDefaultToolKit = new CampaignOptionsLabel("MekTechDefaultToolKit",
-              getMetadata(new Version(0, 51, 1)));
+              getMetadata(new Version("0.51.01.1")));
         lblMekTechDefaultToolKit.addMouseListener(createTipPanelUpdater("MekTechDefaultToolKit"));
         cboMekTechDefaultToolKit.addMouseListener(createTipPanelUpdater("MekTechDefaultToolKit"));
 
         lblMechanicDefaultToolKit = new CampaignOptionsLabel("MechanicDefaultToolKit",
-              getMetadata(new Version(0, 51, 1)));
+              getMetadata(new Version("0.51.01.1")));
         lblMechanicDefaultToolKit.addMouseListener(createTipPanelUpdater("MechanicDefaultToolKit"));
         cboMechanicDefaultToolKit.addMouseListener(createTipPanelUpdater("MechanicDefaultToolKit"));
 
         lblAeroTechDefaultToolKit = new CampaignOptionsLabel("AeroTechDefaultToolKit",
-              getMetadata(new Version(0, 51, 1)));
+              getMetadata(new Version("0.51.01.1")));
         lblAeroTechDefaultToolKit.addMouseListener(createTipPanelUpdater("AeroTechDefaultToolKit"));
         cboAeroTechDefaultToolKit.addMouseListener(createTipPanelUpdater("AeroTechDefaultToolKit"));
 
-        lblBATechDefaultToolKit = new CampaignOptionsLabel("BATechDefaultToolKit", getMetadata(new Version(0, 51, 1)));
+        lblBATechDefaultToolKit = new CampaignOptionsLabel("BATechDefaultToolKit",
+              getMetadata(new Version("0.51.01.1")));
         lblBATechDefaultToolKit.addMouseListener(createTipPanelUpdater("BATechDefaultToolKit"));
         cboBATechDefaultToolKit.addMouseListener(createTipPanelUpdater("BATechDefaultToolKit"));
 
-        lblVesselCrewDefaultToolKit = new CampaignOptionsLabel("VesselCrewDefaultToolKit", getMetadata(new Version(0,
-              51, 1)));
+        lblVesselCrewDefaultToolKit = new CampaignOptionsLabel("VesselCrewDefaultToolKit",
+              getMetadata(new Version("0.51.01.1")));
         lblVesselCrewDefaultToolKit.addMouseListener(createTipPanelUpdater("VesselCrewDefaultToolKit"));
         cboVesselCrewDefaultToolKit.addMouseListener(createTipPanelUpdater("VesselCrewDefaultToolKit"));
 
-        lblAstechDefaultToolKit = new CampaignOptionsLabel("AstechDefaultToolKit", getMetadata(new Version(0, 51, 1)));
+        lblAstechDefaultToolKit = new CampaignOptionsLabel("AstechDefaultToolKit",
+              getMetadata(new Version("0.51.01.1")));
         lblAstechDefaultToolKit.addMouseListener(createTipPanelUpdater("AstechDefaultToolKit"));
         cboAstechDefaultToolKit.addMouseListener(createTipPanelUpdater("AstechDefaultToolKit"));
 
-        lblDoctorDefaultToolKit = new CampaignOptionsLabel("DoctorDefaultToolKit", getMetadata(new Version(0, 51, 1)));
+        lblDoctorDefaultToolKit = new CampaignOptionsLabel("DoctorDefaultToolKit",
+              getMetadata(new Version("0.51.01.1")));
         lblDoctorDefaultToolKit.addMouseListener(createTipPanelUpdater("DoctorDefaultToolKit"));
         cboDoctorDefaultToolKit.addMouseListener(createTipPanelUpdater("DoctorDefaultToolKit"));
 
-        lblMedicDefaultToolKit = new CampaignOptionsLabel("MedicDefaultToolKit", getMetadata(new Version(0, 51, 1)));
+        lblMedicDefaultToolKit = new CampaignOptionsLabel("MedicDefaultToolKit", getMetadata(new Version("0.51.01.1")));
         lblMedicDefaultToolKit.addMouseListener(createTipPanelUpdater("MedicDefaultToolKit"));
         cboMedicDefaultToolKit.addMouseListener(createTipPanelUpdater("MedicDefaultToolKit"));
 
-        lblAdminDefaultToolKit = new CampaignOptionsLabel("AdminDefaultToolKit", getMetadata(new Version(0, 51, 1)));
+        lblAdminDefaultToolKit = new CampaignOptionsLabel("AdminDefaultToolKit", getMetadata(new Version("0.51.01.1")));
         lblAdminDefaultToolKit.addMouseListener(createTipPanelUpdater("AdminDefaultToolKit"));
         cboAdminDefaultToolKit.addMouseListener(createTipPanelUpdater("AdminDefaultToolKit"));
 
-        chkTechsNeedToolKit = new CampaignOptionsCheckBox("TechsNeedToolKit", getMetadata(new Version(0, 51, 1)));
+        chkTechsNeedToolKit = new CampaignOptionsCheckBox("TechsNeedToolKit", getMetadata(new Version("0.51.01.1")));
         chkTechsNeedToolKit.addMouseListener(createTipPanelUpdater("TechsNeedToolKit"));
 
         final SettingsFormPanel panel = new SettingsFormPanel("ToolKitsPanel",
@@ -413,6 +427,7 @@ class PersonnelEquipmentPage {
         chkAddDefaultKitToProcurement.setSelected(model.addDefaultKitToProcurement);
         cboMekWarriorDefaultKit.setSelectedItem(model.mekWarriorDefaultKit);
         cboVehicleCrewDefaultKit.setSelectedItem(model.vehicleCrewDefaultKit);
+        cboSpaceCrewDefaultKit.setSelectedItem(model.spaceCrewDefaultKit);
         cboAircraftDefaultKit.setSelectedItem(model.aircraftDefaultKit);
         chkNpcFactionArmorKits.setSelected(model.npcFactionArmorKits);
         chkRequireMekWarriorKitToDeploy.setSelected(model.requireMekWarriorKitToDeploy);
@@ -443,6 +458,7 @@ class PersonnelEquipmentPage {
         model.addDefaultKitToProcurement = chkAddDefaultKitToProcurement.isSelected();
         model.mekWarriorDefaultKit = cboMekWarriorDefaultKit.getSelectedItem();
         model.vehicleCrewDefaultKit = cboVehicleCrewDefaultKit.getSelectedItem();
+        model.spaceCrewDefaultKit = cboSpaceCrewDefaultKit.getSelectedItem();
         model.aircraftDefaultKit = cboAircraftDefaultKit.getSelectedItem();
         model.npcFactionArmorKits = chkNpcFactionArmorKits.isSelected();
         model.requireMekWarriorKitToDeploy = chkRequireMekWarriorKitToDeploy.isSelected();

@@ -41,6 +41,7 @@ import static mekhq.gui.baseComponents.hud.HudStyle.hudFont;
 import java.awt.BorderLayout;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.Toolkit;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseAdapter;
@@ -56,14 +57,16 @@ import jakarta.annotation.Nullable;
 import mekhq.gui.baseComponents.hud.Hud;
 import mekhq.gui.baseComponents.hud.HudLinkList;
 import mekhq.gui.baseComponents.hud.HudStyle;
+import mekhq.gui.dialog.crewAssignment.CrewAssignmentState.SelectionGesture;
 
 /**
  * One list page of the {@link CrewAssignmentDialog}: an optional search field, a row of filter chips, a count line,
  * and the list itself.
  *
- * <p>The page holds no selection of its own. A click or Space on a row is reported to the dialog, which keeps the
- * selection in {@link CrewAssignmentState} and redraws. The list's own selection only marks the row the keyboard is
- * on. Only the rows on screen are drawn, so a page holds thousands of rows without slowing down.</p>
+ * <p>The page holds no selection of its own. A click or Space on a row is reported to the dialog, with whether it
+ * was a plain click, a Ctrl-click (Cmd-click on a Mac) or Space, or a Shift-click, and the dialog keeps the selection
+ * in {@link CrewAssignmentState} and redraws. The list's own selection only marks the row the keyboard is on. Only the
+ * rows on screen are drawn, so a page holds thousands of rows without slowing down.</p>
  *
  * @param <T> the type of row
  *
@@ -77,9 +80,10 @@ final class CrewListPage<T> extends JPanel {
         /**
          * @param item    the row's item
          * @param index   the row's position in the list
-         * @param isRange {@code true} for a shift-click, which selects every row from the last one clicked
+         * @param gesture a plain click, a Ctrl-click or Space that toggles the row, or a Shift-click that selects a
+         *                range
          */
-        void act(T item, int index, boolean isRange);
+        void act(T item, int index, SelectionGesture gesture);
     }
 
     /** A list model that replaces all its rows at once. */
@@ -112,6 +116,8 @@ final class CrewListPage<T> extends JPanel {
     private final HudLinkList<T> list = new HudLinkList<>(model);
     private final JPanel chips = Hud.transparentPanel(new FlowLayout(FlowLayout.LEFT, scaleForGUI(6), 0));
     private final JLabel count = new JLabel();
+    /** Links beside the count line, such as "Select all shown". */
+    private final JPanel countLinks = Hud.transparentPanel(new FlowLayout(FlowLayout.RIGHT, scaleForGUI(14), 0));
     private final @Nullable JTextField search;
 
     /**
@@ -168,9 +174,12 @@ final class CrewListPage<T> extends JPanel {
         head.add(chips);
         count.setForeground(TEXT_FAINT);
         count.setFont(hudFont(Font.PLAIN, 0.82f, 0.0f));
-        count.setBorder(BorderFactory.createEmptyBorder(scaleForGUI(6), 0, 0, 0));
-        count.setAlignmentX(LEFT_ALIGNMENT);
-        head.add(count);
+        JPanel countRow = Hud.transparentPanel(new BorderLayout(scaleForGUI(10), 0));
+        countRow.setBorder(BorderFactory.createEmptyBorder(scaleForGUI(6), 0, 0, 0));
+        countRow.add(count, BorderLayout.CENTER);
+        countRow.add(countLinks, BorderLayout.EAST);
+        countRow.setAlignmentX(LEFT_ALIGNMENT);
+        head.add(countRow);
 
         list.setCellRenderer(renderer);
         list.setFixedCellHeight(scaleForGUI(rowHeight));
@@ -185,7 +194,7 @@ final class CrewListPage<T> extends JPanel {
                 }
                 int index = list.locationToIndex(event.getPoint());
                 if ((index >= 0) && list.getCellBounds(index, index).contains(event.getPoint())) {
-                    onRow.act(model.getElementAt(index), index, event.isShiftDown());
+                    onRow.act(model.getElementAt(index), index, gestureOf(event));
                 }
             }
         });
@@ -195,7 +204,7 @@ final class CrewListPage<T> extends JPanel {
             public void actionPerformed(ActionEvent event) {
                 int index = list.getSelectedIndex();
                 if (index >= 0) {
-                    onRow.act(model.getElementAt(index), index, false);
+                    onRow.act(model.getElementAt(index), index, SelectionGesture.TOGGLE);
                 }
             }
         });
@@ -205,6 +214,37 @@ final class CrewListPage<T> extends JPanel {
 
         add(head, BorderLayout.NORTH);
         add(scroll, BorderLayout.CENTER);
+    }
+
+    /**
+     * @return what a click on a row asks for: a range with Shift, a toggle with Ctrl (Cmd on a Mac), otherwise a plain
+     *       click
+     */
+    private static SelectionGesture gestureOf(MouseEvent event) {
+        if (event.isShiftDown()) {
+            return SelectionGesture.RANGE;
+        }
+        int shortcutMask = Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx();
+        if (((event.getModifiersEx() & shortcutMask) != 0) || event.isControlDown()) {
+            return SelectionGesture.TOGGLE;
+        }
+        return SelectionGesture.REPLACE;
+    }
+
+    /**
+     * Makes Ctrl+A (Cmd+A on a Mac) in the list do something, such as select every row shown.
+     *
+     * @param onSelectAll called when the player presses it
+     */
+    void setSelectAllAction(Runnable onSelectAll) {
+        list.getInputMap(JComponent.WHEN_FOCUSED).put(KeyStroke.getKeyStroke(KeyEvent.VK_A,
+              Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()), "selectAllShown");
+        list.getActionMap().put("selectAllShown", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent event) {
+                onSelectAll.run();
+            }
+        });
     }
 
     /** Replaces the rows, keeping the scroll position. */
@@ -255,6 +295,21 @@ final class CrewListPage<T> extends JPanel {
 
     void setCount(String text) {
         count.setText(text);
+    }
+
+    /**
+     * Replaces the links beside the count line.
+     *
+     * @param links the links, left to right; none for a page without any
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    void setCountLinks(List<? extends JComponent> links) {
+        countLinks.removeAll();
+        links.forEach(countLinks::add);
+        countLinks.revalidate();
+        countLinks.repaint();
     }
 
     /** Puts text in the search field without the player typing it, for example to clear it. */

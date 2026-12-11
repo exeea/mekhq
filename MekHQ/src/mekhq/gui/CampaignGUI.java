@@ -113,6 +113,7 @@ import mekhq.campaign.events.units.UnitRefitEvent;
 import mekhq.campaign.finances.Money;
 import mekhq.campaign.force.Formation;
 import mekhq.campaign.icons.StandardFormationIcon;
+import mekhq.campaign.location.LocationUtils;
 import mekhq.campaign.market.personnelMarket.enums.PersonnelMarketStyle;
 import mekhq.campaign.mission.contract.AbstractContract;
 import mekhq.campaign.mission.contract.ContractMarket;
@@ -137,6 +138,7 @@ import mekhq.campaign.universe.Faction;
 import mekhq.campaign.universe.NewsItem;
 import mekhq.campaign.universe.PlanetarySystem;
 import mekhq.campaign.utilities.AutomatedTechAssignments;
+import mekhq.campaign.work.RepairTechEligibility;
 import mekhq.campaign.work.TechTaskEstimate;
 import mekhq.campaign.work.WorkTimeEstimate;
 import mekhq.gui.baseComponents.ScalingWidthConstrainedPanel;
@@ -215,6 +217,9 @@ public class CampaignGUI extends JPanel {
     private final FinancesTab financesTab;
 
     private boolean isDayAdvanceBatchInProgress;
+
+    /** The Advance Multiple Days dialog most recently opened, kept so a second one is never opened alongside it. */
+    private AdvanceDaysDialog advanceDaysDialog;
 
     /* Components for the status panel */
     private JPanel statusPanel;
@@ -601,7 +606,7 @@ public class CampaignGUI extends JPanel {
         pnlTop.add(new CommandSummaryPanel(250, 280, getCampaign()));
         pnlTop.add(Box.createHorizontalGlue());
         AdvanceTimePanel advanceTimePanel = new AdvanceTimePanel(170, 240, getCampaign().getLocalDate(),
-              getCampaignController()::advanceDay, () -> new AdvanceDaysDialog(getFrame(), this).setVisible(true));
+              getCampaignController()::advanceDay, this::openAdvanceDaysDialog);
         pnlTop.add(createCommandGeneratorButton());
         pnlTop.add(Box.createHorizontalStrut(SMALL_GAP));
         pnlTop.add(createOracleButton());
@@ -638,6 +643,23 @@ public class CampaignGUI extends JPanel {
                 clearInnerPanelBackgrounds(child);
             }
         }
+    }
+
+    /**
+     * Opens the Advance Multiple Days dialog. If one is already showing, it is brought to the front instead, as two
+     * of these dialogs open at once could each advance the campaign independently of the other.
+     *
+     * @return the Advance Multiple Days dialog that is now showing
+     */
+    public AdvanceDaysDialog openAdvanceDaysDialog() {
+        if ((advanceDaysDialog != null) && advanceDaysDialog.isVisible()) {
+            advanceDaysDialog.toFront();
+            advanceDaysDialog.requestFocus();
+        } else {
+            advanceDaysDialog = new AdvanceDaysDialog(getFrame(), this);
+            advanceDaysDialog.setVisible(true);
+        }
+        return advanceDaysDialog;
     }
 
     /**
@@ -1343,7 +1365,7 @@ public class CampaignGUI extends JPanel {
         List<String> techLabels = new ArrayList<>();
         int lastRightTechIndex = 0;
         for (Person tech : techs) {
-            if (humanResources.isWorkingOnRefit(hangar, tech) || tech.isEngineer()) {
+            if ((RepairTechEligibility.findUnitRefitBy(campaign, tech) != null) || tech.isEngineer()) {
                 continue;
             }
             // Only offer techs who can actually do the work: at the unit's location, with a possible target
@@ -1416,8 +1438,30 @@ public class CampaignGUI extends JPanel {
         MekHQ.triggerEvent(new UnitRefitEvent(refit.getUnit()));
     }
 
+    /**
+     * Tells the player a refit cannot begin while the unit is deployed. The notice that a refit's parts have arrived
+     * can come while the unit is in a scenario, and a deployed unit can neither move to the site its refit needs nor
+     * be worked on.
+     *
+     * @return {@code true} if the unit is deployed, so the refit must not begin
+     */
+    private boolean isRefusedAsDeployed(Unit unit) {
+        if (!unit.isDeployed()) {
+            return false;
+        }
+        logger.debug("[RefitStart] {}: refused, the unit is deployed", unit.getName());
+        TokenOptionPane.showMessageDialog(frame,
+              getFormattedTextAt(REFIT_RESOURCE_BUNDLE, "refitUnitDeployed.text", unit.getName()),
+              getTextAt(REFIT_RESOURCE_BUNDLE, "refitUnitDeployed.title"),
+              JOptionPane.WARNING_MESSAGE);
+        return true;
+    }
+
     public void refitUnit(Refit refit, boolean selectModelName) {
         Campaign campaign = getCampaign();
+        if (isRefusedAsDeployed(refit.getOriginalUnit())) {
+            return;
+        }
         // Settled before the tech is chosen, so the tech list shows the target number at the site the work is done
         if (!isRefitSiteSettled(refit)) {
             return;
@@ -1465,6 +1509,18 @@ public class CampaignGUI extends JPanel {
             }
             logger.debug("[RefitStart] {}: new model named", refit.getUnit().getName());
         }
+        if (refit.isSavingNewDesign()) {
+            // Asked where to save the new design, as "Save For Later" does; cancelling backs out like cancelling the
+            // naming above, so nothing has started
+            File designFile = getMekLabTab().chooseDesignFile(refit.getNewEntity());
+            if (designFile == null) {
+                logger.debug("[RefitStart] {}: choosing the design file was cancelled", refit.getUnit().getName());
+                refit.setTech(null);
+                refit.setDesignFile(null);
+                return;
+            }
+            refit.setDesignFile(designFile);
+        }
         // TODO: allow overtime work?
         // The chosen tech briefs the commander on the refit class and why. Every dialog here has the main window as
         // its parent: a dialog without one can open behind MekHQ, which then looks frozen while it waits for an answer
@@ -1502,9 +1558,11 @@ public class CampaignGUI extends JPanel {
     /**
      * Offers to move the unit to the repair site its refit needs when its site is too low for the refit's class, by
      * Campaign Operations p.211 (issue #3437). For example, a Class C refit of a unit in an improvised site needs a
-     * field workshop or better. The player may move the unit, keep it where it is, or cancel the refit.
+     * field workshop or better. The player may move the unit, keep it where it is, or cancel the refit. If the player
+     * chooses to move it but no such site can be had, such as a factory while the force is travelling, the refit is
+     * cancelled.
      *
-     * @return {@code false} if the player cancelled the refit
+     * @return {@code false} if the player cancelled the refit, or the unit could not be moved
      */
     private boolean isRefitSiteSettled(Refit refit) {
         Campaign campaign = getCampaign();
@@ -1538,10 +1596,12 @@ public class CampaignGUI extends JPanel {
                 yield false;
             }
             case REFIT_SITE_MOVE -> {
+                // When no facility can be had, such as a factory while travelling, the player has already been told
+                // why, so the refit stops here rather than going on to the choice of tech
                 boolean isMoved = UnitSiteChange.moveToSite(campaign, new Unit[] { unit }, requiredSite);
-                logger.debug("[RefitFacility] {}: {} to {}", unit.getName(), isMoved ? "moved" : "could not move",
-                      requiredSiteName);
-                yield true;
+                logger.debug("[RefitFacility] {}: {} to {}", unit.getName(),
+                      isMoved ? "moved" : "could not move, so the refit is cancelled", requiredSiteName);
+                yield isMoved;
             }
             default -> {
                 logger.debug("[RefitFacility] {}: stays at {} for the refit", unit.getName(), currentSiteName);
@@ -1617,6 +1677,10 @@ public class CampaignGUI extends JPanel {
     }
 
     private void beginPendingRefit(Unit unit, @Nullable Refit plannedRefit) {
+        // Checked before Choose Refit Kit can open below, so the player does not pick a kit for nothing
+        if (isRefusedAsDeployed(unit)) {
+            return;
+        }
         String fixableProblem = (plannedRefit == null) ? null : plannedRefit.checkFixable();
         if ((plannedRefit == null) || (fixableProblem != null)) {
             // Fall back to choosing the refit by hand, with the ordered design selected
@@ -1662,7 +1726,7 @@ public class CampaignGUI extends JPanel {
         Campaign campaign = getCampaign();
         for (Person tech : campaign.getPlayerForce()
                                  .getHumanResources()
-                                 .getTechsExpanded(campaign.getPlayerForce().getHangar().getUnits(),
+                                 .getTechsExpanded(campaign.getAllUnits(),
                                        campaign.getCampaignOptions(),
                                        campaign.getPlayerForce().isClanForce(),
                                        campaign.getLocalDate())) {
@@ -1683,7 +1747,8 @@ public class CampaignGUI extends JPanel {
                 }
             }
 
-            if (!tech.isMothballing() && tech.canTech(unit.getEntity())) {
+            if (!tech.isMothballing() && tech.canTech(unit.getEntity())
+                      && LocationUtils.areSameEffectiveLocation(tech, unit)) {
                 int time = tech.getMinutesLeft();
                 if (!ignoreMaintenance) {
                     time -= Math.max(0, tech.getMaintenanceTimeUsing());

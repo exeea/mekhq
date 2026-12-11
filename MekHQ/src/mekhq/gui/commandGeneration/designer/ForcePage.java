@@ -63,6 +63,7 @@ import jakarta.annotation.Nullable;
 import megamek.SuiteOptions;
 import megamek.client.ratgenerator.CrewDescriptor;
 import megamek.client.ratgenerator.ForceDescriptor;
+import megamek.client.ratgenerator.UnitReroller;
 import megamek.client.ui.dialogs.randomArmy.ForceGeneratorOptionsView;
 import megamek.client.ui.dialogs.randomArmy.ForceGeneratorOptionsView.Picker;
 import megamek.client.ui.dialogs.randomArmy.ForceGeneratorOptionsView.PickerChoice;
@@ -89,7 +90,7 @@ import mekhq.gui.commandGeneration.contents.ForceGeneratorTab;
  */
 public final class ForcePage {
     private static final MMLogger LOGGER = MMLogger.create(ForcePage.class);
-    private static final int RAIL_WIDTH = 300;
+    private static final int RAIL_WIDTH = 330;
     private static final int READOUT_WIDTH = 400;
     // The readout's text column: its width less its padding and scroll bar.
     private static final int WRAP_WIDTH = READOUT_WIDTH - 70;
@@ -191,9 +192,10 @@ public final class ForcePage {
 
     private JComponent buildRail() {
         // No faction or command pickers: the command is always generated for the campaign's own faction.
-        HudChoice<Object> formation = picker(Picker.FORMATION, 5);
+        HudChoice<Object> formation = picker(Picker.FORMATION, Integer.MAX_VALUE);
+        formation.setSingleColumnAllowed(true);
         HudChoice<Object> rating = picker(Picker.RATING, 6);
-        HudChoice<Object> experience = picker(Picker.EXPERIENCE, 5);
+        HudChoice<Object> experience = picker(Picker.EXPERIENCE, 7);
         // Experience's Random entry is a label rather than a blank value, so it is marked to stand on its own row.
         experience.setFirstIsRandom(true);
         HudChoice<Object> unitType = picker(Picker.UNIT_TYPE, 6);
@@ -264,8 +266,9 @@ public final class ForcePage {
                     pickerRows.get(Picker.UNIT_TYPE), pickerRows.get(Picker.WEIGHT_CLASS),
                     pickerRows.get(Picker.INFANTRY_CLASS), pickerRows.get(Picker.FLAGS)),
               section(text("Designer.force.section.size"), null, pickerRows.get(Picker.FORMATION),
-                    // The rail's width less its padding and the note's own.
-                    note(text("Designer.force.formation.recommended"), ACCENT, RAIL_WIDTH - 100),
+                    // Well inside the rail: Swing's HTML lays the text out wider than the width it is given, and
+                    // anything past the rail's edge is cut off.
+                    note(text("Designer.force.formation.recommended"), ACCENT, RAIL_WIDTH - 130),
                     commandLance, detachments),
               section(text("Designer.force.section.quality"), null,
                     pickerRows.get(Picker.RATING), pickerRows.get(Picker.EXPERIENCE)),
@@ -497,7 +500,7 @@ public final class ForcePage {
 
         JPanel row = new JPanel(new BorderLayout(scaleForGUI(10), 0));
         row.setOpaque(true);
-        Consumer<Boolean> styler = isSelected -> row.setBackground(isSelected ? SURFACE : GROUND);
+        Consumer<Boolean> styler = isSelected -> row.setBackground(isSelected ? SELECTED_SURFACE : GROUND);
         styler.accept(node == selected);
         rowSelectionStylers.put(node, styler);
         row.setBorder(BorderFactory.createCompoundBorder(
@@ -576,7 +579,7 @@ public final class ForcePage {
         JPanel row = new JPanel(new BorderLayout(scaleForGUI(10), 0));
         row.setOpaque(true);
         Consumer<Boolean> styler = isSelected -> {
-            row.setBackground(isSelected ? SURFACE : GROUND);
+            row.setBackground(isSelected ? SELECTED_SURFACE : GROUND);
             row.setBorder(unitRowBorder(depth, isSelected));
         };
         styler.accept(node == selected);
@@ -604,15 +607,15 @@ public final class ForcePage {
      * @since 0.51.01
      */
     private static Border unitRowBorder(int depth, boolean isSelected) {
+        int barWidth = isSelected ? SELECTION_BAR_WIDTH : 0;
         return BorderFactory.createCompoundBorder(
               BorderFactory.createMatteBorder(0, 0, scaleForGUI(1), 0, DIVIDER),
               BorderFactory.createCompoundBorder(
                     BorderFactory.createEmptyBorder(0, scaleForGUI(depth * BOARD_INDENT), 0, 0),
                     BorderFactory.createCompoundBorder(
-                          BorderFactory.createMatteBorder(0, scaleForGUI(isSelected ? 3 : 0), 0, 0, ACCENT),
-                          BorderFactory.createEmptyBorder(scaleForGUI(7),
-                                scaleForGUI(BOARD_ROW_PADDING - (isSelected ? 3 : 0)), scaleForGUI(7),
-                                scaleForGUI(14)))));
+                          BorderFactory.createMatteBorder(0, scaleForGUI(barWidth), 0, 0, ACCENT),
+                          BorderFactory.createEmptyBorder(scaleForGUI(7), scaleForGUI(BOARD_ROW_PADDING - barWidth),
+                                scaleForGUI(7), scaleForGUI(14)))));
     }
 
     private static String pilotLine(CrewDescriptor pilot) {
@@ -774,6 +777,7 @@ public final class ForcePage {
             toggle.addActionListener(event -> toggleIncluded(node));
             HudButton viewReadout = new HudButton(upper(text("Designer.force.viewReadout")), false, true);
             viewReadout.addActionListener(event -> showReadout(entity));
+            HudButton reroll = buildRerollButton(node);
             addRows(detail,
                   title(entity.getShortName()),
                   keyValue(text("Designer.force.readout.role"),
@@ -786,6 +790,7 @@ public final class ForcePage {
                   keyValue(text("Designer.force.readout.price"),
                         cache.price(entity, campaign.getCampaignOptions()).toAmountAndSymbolString()),
                   viewReadout,
+                  reroll,
                   toggle);
         } else {
             Tally tally = new Tally();
@@ -804,6 +809,31 @@ public final class ForcePage {
         totals.revalidate();
         detail.revalidate();
         root.repaint();
+    }
+
+    /**
+     * The button that swaps the selected unit for another drawn for the same slot. A unit that cannot be rerolled on
+     * its own still shows the button, dimmed, with the reason as its tooltip.
+     *
+     * @param node the selected unit
+     *
+     * @return the button
+     */
+    private HudButton buildRerollButton(ForceDescriptor node) {
+        HudButton reroll = new HudButton(upper(text("Designer.force.reroll")), false, true);
+        UnitReroller.Refusal refusal = UnitReroller.whyNotRerollable(node);
+        if (refusal == null) {
+            reroll.setToolTipText(text("Designer.force.reroll.tooltip"));
+            reroll.addActionListener(event -> engine.rerollUnit(node));
+        } else {
+            reroll.setArmed(false);
+            reroll.setToolTipText(text(switch (refusal) {
+                case NOT_A_UNIT -> "Designer.force.reroll.notAUnit";
+                case SHIP -> "Designer.force.reroll.ship";
+                case ONE_DESIGN_FORMATION -> "Designer.force.reroll.oneDesign";
+            }));
+        }
+        return reroll;
     }
 
     /**

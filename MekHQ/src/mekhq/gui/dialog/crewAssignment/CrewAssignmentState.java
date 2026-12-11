@@ -32,25 +32,37 @@
  */
 package mekhq.gui.dialog.crewAssignment;
 
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import jakarta.annotation.Nullable;
 import megamek.common.units.Entity;
 import mekhq.campaign.personnel.Person;
 import mekhq.campaign.personnel.enums.PersonnelRole;
+import mekhq.campaign.personnel.skills.ScoutingSkills;
+import mekhq.campaign.personnel.skills.SkillType;
 import mekhq.campaign.unit.Unit;
 import mekhq.campaign.unit.crewAssignment.AssignmentPlan;
 import mekhq.campaign.unit.crewAssignment.SeatEligibility;
 import mekhq.campaign.unit.crewAssignment.SeatType;
+import mekhq.gui.dialog.crewAssignment.CrewAssignmentData.FamiliarityEntry;
 import mekhq.gui.dialog.crewAssignment.CrewAssignmentData.PersonEntry;
+import mekhq.gui.dialog.crewAssignment.CrewAssignmentData.SkillEntry;
 import mekhq.gui.dialog.crewAssignment.CrewAssignmentData.UnitEntry;
 
 /**
- * What the player has chosen in the {@link CrewAssignmentDialog}: each page's filters, the units and people selected,
- * and the row being looked at. Selections are kept here rather than in the lists, so they survive filtering and
- * switching pages; that is how a bulk assignment is built up across the Units and Personnel pages.
+ * What the player has chosen in the {@link CrewAssignmentDialog}: the filters on its list of people and on its unit
+ * cards, the people selected and the one unit selected. The selection is kept here rather than in the lists, so it
+ * survives filtering. Selecting a unit only highlights its card and sets what the Familiarity filter measures against:
+ * the player assigns the people selected by pressing a button on the seat or tech slot of the unit they should go to.
  *
  * <p>The filter rules are here too, as plain methods, so the pages only show their results.</p>
  *
@@ -58,8 +70,18 @@ import mekhq.gui.dialog.crewAssignment.CrewAssignmentData.UnitEntry;
  * @since 0.51.01
  */
 final class CrewAssignmentState {
+    /** How a click or key on a row of the people list changes who is selected. */
+    enum SelectionGesture {
+        /** A plain click: selects only that person, or no one if they were the only one selected. */
+        REPLACE,
+        /** A Ctrl-click (Cmd-click on a Mac), or Space: adds the person to the selection, or takes them out of it. */
+        TOGGLE,
+        /** A Shift-click: adds every row from the one last clicked to this one. */
+        RANGE
+    }
+
     /**
-     * Which units the Units page shows, by how well they are crewed once the plan is applied. Seats temporary crew
+     * Which units the unit cards show, by how well they are crewed once the plan is applied. Seats temporary crew
      * hold count as crewed, so a unit running on temporary crew does not need crew; {@link #ON_TEMP_CREW} finds those
      * units, to replace their temporary crew with real people.
      */
@@ -67,13 +89,76 @@ final class CrewAssignmentState {
         NEEDS_CREW, UNMANNED, ON_TEMP_CREW, NEEDS_TECH, FULLY_CREWED, ALL
     }
 
-    /** Which people the Personnel page shows, by whether they crew a unit once the plan is applied. */
+    /**
+     * Which people the people list shows, by whether they crew a unit once the plan is applied; on the Techs page, by
+     * whether they maintain one.
+     */
     enum Assignment {
         UNASSIGNED, ASSIGNED, EVERYONE
     }
 
     /**
-     * Which people the Personnel page shows, by their health: fit for duty, wounded (any injury severity, counting
+     * Which units the Techs page shows, by whether they have a tech once the plan is applied.
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    enum TechStatus {
+        NEEDS_TECH, HAS_TECH, ALL
+    }
+
+    /**
+     * How the Techs page orders its techs: the most experienced first, those with the most daily time left first, or
+     * those who maintain the fewest units first.
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    enum TechSort {
+        BEST, TIME_FREE, FEWEST_UNITS
+    }
+
+    /**
+     * How the Assign page orders its people: the most experienced first; by the gunnery and piloting skills of the
+     * selected unit, or of each person's own combat role with no unit selected; by their best scouting skill, which
+     * the rows then show in place of gunnery and piloting; or by the skill the Skills filter picks, which is only
+     * offered while that filter is set.
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    enum AssignSort {
+        BEST, COMBAT, SCOUTING, SKILL
+    }
+
+    /**
+     * The skills the people list's Skills filter offers: the ones the Personnel tab's Combat view shows beside each
+     * person's combat skills. Scouting covers every scouting skill, and a person's best one counts.
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    enum SkillGroup {
+        SCOUTING(ScoutingSkills.SCOUTING_SKILLS),
+        ARTILLERY(List.of(SkillType.S_ARTILLERY)),
+        LEADERSHIP(List.of(SkillType.S_LEADER)),
+        TACTICS(List.of(SkillType.S_TACTICS)),
+        STRATEGY(List.of(SkillType.S_STRATEGY));
+
+        private final List<String> skillNames;
+
+        SkillGroup(List<String> skillNames) {
+            this.skillNames = List.copyOf(skillNames);
+        }
+
+        /** @return the names of the skills in this group, as {@link SkillType} names them */
+        List<String> getSkillNames() {
+            return skillNames;
+        }
+    }
+
+    /**
+     * Which people the people list shows, by their health: fit for duty, wounded (any injury severity, counting
      * advanced medical injuries), or pregnant. A wounded, pregnant person counts as both, and is not fit for duty.
      *
      * @author Illiani
@@ -84,7 +169,7 @@ final class CrewAssignmentState {
     }
 
     /**
-     * Which people the Personnel page shows, by their chassis familiarity: the familiarity steps where its bonuses
+     * Which people the people list shows, by their chassis familiarity: the familiarity steps where its bonuses
      * change. Only offered while chassis familiarity is in use.
      *
      * @author Illiani
@@ -106,7 +191,7 @@ final class CrewAssignmentState {
     }
 
     /**
-     * One entry in the Personnel page's Role filter: a single role, or a {@link RoleGroup}. A person matches if their
+     * One entry in the people list's Role filter: a single role, or a {@link RoleGroup}. A person matches if their
      * primary or secondary role does.
      *
      * @author Illiani
@@ -155,55 +240,186 @@ final class CrewAssignmentState {
         }
     }
 
-    /** A seat type on one unit, used to show only the people who qualify for it. */
-    record SeatFilter(Unit unit, SeatType seat) {}
+    CrewAssignmentPage page = CrewAssignmentPage.ASSIGN;
 
-    CrewAssignmentPage page = CrewAssignmentPage.UNITS;
-
-    // Units page
+    // Unit cards
     UnitStatus unitStatus = UnitStatus.NEEDS_CREW;
     @Nullable String unitType;
     @Nullable String formation;
     String unitQuery = "";
-    /** When set, the Units page shows only units with a seat this person could take. */
-    @Nullable Person seatsForPerson;
-    /** When set, the Units page shows only units this tech could take on, or already maintains. */
-    @Nullable Person unitsForTech;
+    /**
+     * The units the player has pinned: their cards are listed first, whatever the filters and the search. The units
+     * the dialog was opened for, and the units of the people it was opened for, start pinned.
+     */
+    final Set<Unit> pinnedUnits = new LinkedHashSet<>();
+    /**
+     * When not empty, only these people are listed: the ones the dialog was opened for, so a group picked on the
+     * Personnel tab can be worked on together.
+     */
+    final Set<Person> pinnedPeople = new LinkedHashSet<>();
+    /** The Techs page's own status filter, in place of {@link #unitStatus}. */
+    TechStatus techStatus = TechStatus.NEEDS_TECH;
+    TechSort techSort = TechSort.BEST;
+    /** The Assign page's order; see {@link #effectiveAssignSort()} for the one in use. */
+    AssignSort assignSort = AssignSort.BEST;
 
-    // Personnel page
+    // People list
     Assignment assignment = Assignment.UNASSIGNED;
     @Nullable RoleFilter role;
+    /** The Skills filter: only people with a skill in this group, or {@code null} for everyone. */
+    @Nullable SkillGroup skill;
     Condition condition = Condition.ANY;
     /** Stays {@link FamiliarityBand#ANY} while chassis familiarity is off, as the filter is not offered then. */
     FamiliarityBand familiarity = FamiliarityBand.ANY;
     String peopleQuery = "";
-    /** When set, the Personnel page shows only people who could take this seat, even if it is full now. */
-    @Nullable SeatFilter qualifiedFor;
-    /** When set, the Personnel page shows only techs who could take this unit on, or already maintain it. */
-    @Nullable Unit techFor;
 
-    // Selections, kept in the order they were made
-    final Set<Unit> selectedUnits = new LinkedHashSet<>();
-    final Set<Person> selectedPeople = new LinkedHashSet<>();
+    /** The people selected in the list, in the order they were selected. */
+    private final Set<Person> selectedPeople = new LinkedHashSet<>();
+    /** The person last clicked or toggled, where a Shift-click range starts, or {@code null} for none. */
+    private @Nullable Person selectionAnchor;
 
-    /** The seat auto-fill fills on the selected units, or {@code null} to pick the first one with room. */
+    /** The seat auto-fill fills on the units shown, or {@code null} to pick the first one with room. */
     @Nullable SeatType targetSeat;
-    /** {@code true} when auto-fill gives techs to the selected units instead of filling a seat. */
+    /** {@code true} when auto-fill gives techs to the units shown instead of filling a seat. */
     boolean targetTech;
 
-    // The row whose details the inspector shows; at most one is set
-    @Nullable Unit focusedUnit;
-    @Nullable Person focusedPerson;
+    /**
+     * The selected unit, or {@code null} for none. Selecting a unit assigns nothing: its card is highlighted and shows
+     * its whole crew and its extra actions, and the Familiarity filter measures against its chassis.
+     */
+    @Nullable Unit selectedUnit;
 
-    void focus(Unit unit) {
-        focusedUnit = unit;
-        focusedPerson = null;
+    /**
+     * Keeps what auto-fill fills to something the units shown still need: a seat type with an open place, or the
+     * missing techs. On the Techs page it is always the techs.
+     *
+     * @param openSeatTypes the seat types with an open place on the units shown, in the order to prefer them
+     * @param needTech      how many of the units shown take a tech and have none
+     * @param techsOnly     {@code true} on the Techs page
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    void settleAutoFillTarget(Set<SeatType> openSeatTypes, int needTech, boolean techsOnly) {
+        if (techsOnly) {
+            targetTech = needTech > 0;
+            return;
+        }
+        if ((targetSeat == null) || !openSeatTypes.contains(targetSeat)) {
+            targetSeat = openSeatTypes.isEmpty() ? null : openSeatTypes.iterator().next();
+        }
+        if ((needTech == 0) || ((targetSeat == null) && !targetTech)) {
+            targetTech = (needTech > 0) && (targetSeat == null);
+        }
     }
 
-    void focus(Person person) {
-        focusedPerson = person;
-        focusedUnit = null;
+    // region Selection
+
+    /**
+     * @return the selected person while exactly one is selected; {@code null} while no one, or several people, are.
+     *       Whatever acts on one person alone, such as Replace or giving a unit its tech, uses this.
+     */
+    @Nullable Person selectedPerson() {
+        return (selectedPeople.size() == 1) ? selectedPeople.iterator().next() : null;
     }
+
+    boolean isSelected(Person person) {
+        return selectedPeople.contains(person);
+    }
+
+    /** @return how many people are selected */
+    int selectedCount() {
+        return selectedPeople.size();
+    }
+
+    /** @return {@code true} while two or more people are selected, to be seated together */
+    boolean isGroupSelected() {
+        return selectedPeople.size() > 1;
+    }
+
+    /**
+     * @param listed the people listed, in list order
+     *
+     * @return the people selected, in list order, followed by any the filters now hide, in the order they were
+     *       selected
+     */
+    List<Person> selectedInListOrder(List<Person> listed) {
+        List<Person> ordered = new ArrayList<>(selectedPeople.size());
+        for (Person person : listed) {
+            if (selectedPeople.contains(person)) {
+                ordered.add(person);
+            }
+        }
+        for (Person person : selectedPeople) {
+            if (!ordered.contains(person)) {
+                ordered.add(person);
+            }
+        }
+        return ordered;
+    }
+
+    /**
+     * Changes the selection for a click or key on a person's row.
+     *
+     * @param person  the person whose row it was
+     * @param listed  the people listed, in list order, which a Shift-click range runs through
+     * @param gesture what the player did
+     */
+    void choosePerson(Person person, List<Person> listed, SelectionGesture gesture) {
+        switch (gesture) {
+            case REPLACE -> {
+                boolean wasOnlyOne = (selectedPeople.size() == 1) && selectedPeople.contains(person);
+                selectedPeople.clear();
+                if (!wasOnlyOne) {
+                    selectedPeople.add(person);
+                }
+                selectionAnchor = person;
+            }
+            case TOGGLE -> {
+                if (!selectedPeople.remove(person)) {
+                    selectedPeople.add(person);
+                }
+                selectionAnchor = person;
+            }
+            case RANGE -> {
+                int from = (selectionAnchor == null) ? -1 : listed.indexOf(selectionAnchor);
+                int to = listed.indexOf(person);
+                if ((from < 0) || (to < 0)) {
+                    // With nowhere listed to start from, the click selects just the one row and starts the next range
+                    selectedPeople.add(person);
+                    selectionAnchor = person;
+                } else {
+                    // The anchor stays, so a second Shift-click stretches the range from the same row
+                    selectedPeople.addAll(listed.subList(Math.min(from, to), Math.max(from, to) + 1));
+                }
+            }
+        }
+    }
+
+    /** Adds people to the selection, for example everyone listed. */
+    void select(Collection<Person> people) {
+        selectedPeople.addAll(people);
+    }
+
+    /** Takes people out of the selection, for example once they have been seated. */
+    void deselect(Collection<Person> people) {
+        people.forEach(selectedPeople::remove);
+        if ((selectionAnchor != null) && !selectedPeople.contains(selectionAnchor)) {
+            selectionAnchor = null;
+        }
+    }
+
+    /** Takes out of the selection everyone who fails a test, such as anyone not a tech on the Techs page. */
+    void keepSelectedOnly(Predicate<Person> test) {
+        deselect(selectedPeople.stream().filter(test.negate()).toList());
+    }
+
+    void clearSelection() {
+        selectedPeople.clear();
+        selectionAnchor = null;
+    }
+
+    // endregion Selection
 
     // region Filters
 
@@ -211,21 +427,18 @@ final class CrewAssignmentState {
      * @param entry a unit
      * @param plan  the staged plan, whose changes count toward how well the unit is crewed
      *
-     * @return {@code true} if the Units page should list the unit
+     * @return {@code true} if the unit should have a card: it is pinned, or it passes every filter. On the Techs page
+     *       even a pinned unit needs to be one a tech can maintain, as the card there is only its tech slot.
      */
     boolean shows(UnitEntry entry, AssignmentPlan plan) {
         Unit unit = entry.unit();
+        if (pinnedUnits.contains(unit)) {
+            return (page != CrewAssignmentPage.TECHS) || SeatEligibility.takesTech(unit);
+        }
         if ((unitType != null) && !unitType.equals(entry.typeName())) {
             return false;
         }
         if ((formation != null) && !formation.equals(entry.formationName())) {
-            return false;
-        }
-        if ((seatsForPerson != null) && (plan.seatFor(seatsForPerson, unit) == null)) {
-            return false;
-        }
-        if ((unitsForTech != null) && !unitsForTech.equals(plan.plannedTechOf(unit))
-                  && !plan.canStageTech(unitsForTech, unit)) {
             return false;
         }
 
@@ -239,10 +452,22 @@ final class CrewAssignmentState {
      * @param entry a unit
      * @param plan  the staged plan
      *
-     * @return {@code true} if the unit matches the Units page's status filter, ignoring its other filters
+     * @return {@code true} if the unit matches the unit cards' status filter, ignoring its other filters
      */
     boolean matchesStatus(UnitEntry entry, AssignmentPlan plan) {
         Unit unit = entry.unit();
+        if (page == CrewAssignmentPage.TECHS) {
+            // Only units a tech can maintain have a card on the Techs page
+            if (!SeatEligibility.takesTech(unit)) {
+                return false;
+            }
+            boolean hasTech = plan.plannedTechOf(unit) != null;
+            return switch (techStatus) {
+                case NEEDS_TECH -> !hasTech;
+                case HAS_TECH -> hasTech;
+                case ALL -> true;
+            };
+        }
         if (unitStatus == UnitStatus.NEEDS_TECH) {
             return SeatEligibility.takesTech(unit) && (plan.plannedTechOf(unit) == null);
         }
@@ -250,7 +475,7 @@ final class CrewAssignmentState {
     }
 
     /**
-     * Whether someone counts as assigned on the Personnel page. A tech is assigned while they maintain any unit, even
+     * Whether someone counts as assigned in the people list. A tech is assigned while they maintain any unit, even
      * though they crew none.
      *
      * @param person a person
@@ -267,7 +492,95 @@ final class CrewAssignmentState {
     }
 
     /**
-     * Whether the Personnel page's Role filter offers a role: the combat roles, and the tech roles (MekTech, Mechanic,
+     * @param person a person the dialog has read for this location
+     *
+     * @return {@code true} if the current page lists them at all, before any filter: everyone on the Assign page, only
+     *       techs on the Techs page
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    boolean lists(Person person) {
+        return (page != CrewAssignmentPage.TECHS) || person.isTech();
+    }
+
+    /**
+     * Whether someone counts as assigned under the current page's Assignment filter: on the Techs page, a tech who
+     * maintains a unit; elsewhere, as {@link #isAssigned}.
+     *
+     * @param person a person
+     * @param plan   the staged plan
+     *
+     * @return {@code true} if the Assignment filter should treat the person as assigned
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    boolean countsAsAssigned(Person person, AssignmentPlan plan) {
+        return (page == CrewAssignmentPage.TECHS) ? !plan.plannedTechUnits(person).isEmpty() :
+                     isAssigned(person, plan);
+    }
+
+    /**
+     * @param page a page
+     *
+     * @return the Assignment filter the page starts on: free people on the Assign page, every tech on the Techs page
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    static Assignment defaultAssignment(CrewAssignmentPage page) {
+        return (page == CrewAssignmentPage.TECHS) ? Assignment.EVERYONE : Assignment.UNASSIGNED;
+    }
+
+    /**
+     * @param page a page
+     *
+     * @return the Assignment filter the page starts on: everyone while the list is held to the people the dialog was
+     *       opened for, as they are wanted whether or not they crew a unit; otherwise as
+     *       {@link #defaultAssignment(CrewAssignmentPage)}
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    Assignment startingAssignment(CrewAssignmentPage page) {
+        return pinnedPeople.isEmpty() ? defaultAssignment(page) : Assignment.EVERYONE;
+    }
+
+    /**
+     * @param person a person
+     *
+     * @return {@code true} if the person is one of the people the list is held to, or the list is not held to any
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    boolean isPinned(Person person) {
+        return pinnedPeople.isEmpty() || pinnedPeople.contains(person);
+    }
+
+    /**
+     * Puts the pinned units' cards first, keeping the order the units arrived in among the pinned and among the rest.
+     *
+     * @param units the units with a card, in the order they arrived
+     *
+     * @return the same units, pinned first
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    List<UnitEntry> pinnedFirst(List<UnitEntry> units) {
+        List<UnitEntry> ordered = new ArrayList<>(units.size());
+        List<UnitEntry> unpinned = new ArrayList<>(units.size());
+        for (UnitEntry entry : units) {
+            (pinnedUnits.contains(entry.unit()) ? ordered : unpinned).add(entry);
+        }
+        ordered.addAll(unpinned);
+        return ordered;
+    }
+
+    /**
+     * Whether the people list's Role filter offers a role: the combat roles, and the tech roles (MekTech, Mechanic,
      * AeroTek and BA Tech), so techs can be found when picking someone to maintain a unit.
      *
      * @param role a personnel role
@@ -327,11 +640,14 @@ final class CrewAssignmentState {
      * @param entry a person
      * @param plan  the staged plan, whose changes count toward whether the person crews a unit
      *
-     * @return {@code true} if the Personnel page should list the person
+     * @return {@code true} if the people list should show the person
      */
     boolean shows(PersonEntry entry, AssignmentPlan plan) {
         Person person = entry.person();
-        boolean isAssigned = isAssigned(person, plan);
+        if (!lists(person) || !isPinned(person)) {
+            return false;
+        }
+        boolean isAssigned = countsAsAssigned(person, plan);
         if (((assignment == Assignment.UNASSIGNED) && isAssigned)
                   || ((assignment == Assignment.ASSIGNED) && !isAssigned)) {
             return false;
@@ -339,18 +655,14 @@ final class CrewAssignmentState {
         if ((role != null) && !matches(person, role)) {
             return false;
         }
+        if (!hasSkill(entry, skill)) {
+            return false;
+        }
         if (!matches(entry, condition)) {
             return false;
         }
         if ((familiarity != FamiliarityBand.ANY)
                   && !matches(familiarityScore(person, familiarityChassis()), familiarity)) {
-            return false;
-        }
-        if ((qualifiedFor != null) && !plan.couldTake(person, qualifiedFor.unit(), qualifiedFor.seat())
-                  && !qualifiedFor.unit().equals(plan.plannedUnitOf(person))) {
-            return false;
-        }
-        if ((techFor != null) && !person.equals(plan.plannedTechOf(techFor)) && !plan.canStageTech(person, techFor)) {
             return false;
         }
         return matches(entry.searchText(), peopleQuery);
@@ -379,7 +691,7 @@ final class CrewAssignmentState {
 
     /**
      * @param entry     a person, whose hits are their {@link Person#getTotalInjurySeverity()}
-     * @param condition the Personnel page's condition filter
+     * @param condition the people list's condition filter
      *
      * @return {@code true} if the person matches the condition filter
      *
@@ -399,7 +711,7 @@ final class CrewAssignmentState {
 
     /**
      * Counts the filters on a page's side rail set away from where the page starts, for when the rail is hidden.
-     * Starting choices, such as Unassigned on the Personnel page, are not counted.
+     * Starting choices, such as Unassigned in the people list, are not counted.
      *
      * @param page the page whose rail filters to count
      *
@@ -411,19 +723,20 @@ final class CrewAssignmentState {
     int activeRailFilters(CrewAssignmentPage page) {
         int active = 0;
         switch (page) {
-            case UNITS -> {
+            case ASSIGN, TECHS -> {
                 if (unitType != null) {
                     active++;
                 }
                 if (formation != null) {
                     active++;
                 }
-            }
-            case PERSONNEL -> {
-                if (assignment != Assignment.UNASSIGNED) {
+                if (assignment != startingAssignment(page)) {
                     active++;
                 }
                 if (role != null) {
+                    active++;
+                }
+                if (skill != null) {
                     active++;
                 }
                 if (condition != Condition.ANY) {
@@ -441,8 +754,8 @@ final class CrewAssignmentState {
     }
 
     /**
-     * The unit whose chassis the familiarity filter measures against: the unit a seat or tech is being found for, or
-     * else the one unit selected. With none of those, or several units selected, there is no one chassis to measure.
+     * The unit whose chassis the familiarity filter measures against: the selected unit. With no unit selected, there
+     * is no one chassis to measure.
      *
      * @return the unit, or {@code null} to measure each person's best familiarity with any chassis
      *
@@ -450,16 +763,7 @@ final class CrewAssignmentState {
      * @since 0.51.01
      */
     @Nullable Unit familiarityUnit() {
-        if (qualifiedFor != null) {
-            return qualifiedFor.unit();
-        }
-        if (techFor != null) {
-            return techFor;
-        }
-        if (selectedUnits.size() == 1) {
-            return selectedUnits.iterator().next();
-        }
-        return null;
+        return selectedUnit;
     }
 
     /**
@@ -496,8 +800,46 @@ final class CrewAssignmentState {
     }
 
     /**
+     * Finds the chassis a person is most familiar with, keeping only the best {@code limit}, so a person familiar with
+     * a great many chassis costs no more to show than one familiar with a few.
+     *
+     * @param person a person
+     * @param limit  how many chassis to keep
+     *
+     * @return up to {@code limit} chassis the person has any familiarity with, most familiar first, then by chassis
+     *       name; and how many such chassis there are in all
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    static FamiliarityEntry familiarChassis(Person person, int limit) {
+        Comparator<Map.Entry<String, Integer>> mostFamiliarFirst =
+              Map.Entry.<String, Integer>comparingByValue().reversed()
+                    .thenComparing(Map.Entry.<String, Integer>comparingByKey());
+        // Least familiar at the head, so the queue can drop it whenever it grows past the limit
+        PriorityQueue<Map.Entry<String, Integer>> best = new PriorityQueue<>(mostFamiliarFirst.reversed());
+        int count = 0;
+        for (Map.Entry<String, Integer> entry : person.getChassisFamiliarity().entrySet()) {
+            if (entry.getValue() <= 0) {
+                continue;
+            }
+            count++;
+            best.add(Map.entry(entry.getKey(), entry.getValue()));
+            if (best.size() > limit) {
+                best.poll();
+            }
+        }
+        if (count == 0) {
+            return FamiliarityEntry.NONE;
+        }
+        List<Map.Entry<String, Integer>> top = new ArrayList<>(best);
+        top.sort(mostFamiliarFirst);
+        return new FamiliarityEntry(List.copyOf(top), count);
+    }
+
+    /**
      * @param score a person's familiarity
-     * @param band  the Personnel page's familiarity filter
+     * @param band  the people list's familiarity filter
      *
      * @return {@code true} if the score falls in the band
      *
@@ -528,4 +870,157 @@ final class CrewAssignmentState {
     }
 
     // endregion Filters
+
+    // region Skills
+
+    /** Puts anyone with both gunnery and piloting ahead of anyone with one, whatever their levels. */
+    private static final int SKILL_HELD_WEIGHT = 1000;
+
+    /**
+     * @param skills a person's skills, by name
+     * @param group  a group of skills
+     *
+     * @return the person's best skill in the group, by level, or {@code null} if they have none of them
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    static @Nullable SkillEntry best(Map<String, SkillEntry> skills, SkillGroup group) {
+        SkillEntry best = null;
+        for (String name : group.getSkillNames()) {
+            SkillEntry skill = skills.get(name);
+            if ((skill != null) && ((best == null) || (skill.level() > best.level()))) {
+                best = skill;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * @param entry a person
+     * @param group the Skills filter, or {@code null} for none
+     *
+     * @return {@code true} if the person matches the Skills filter: they have a skill in the group, or no group is set
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    static boolean hasSkill(PersonEntry entry, @Nullable SkillGroup group) {
+        return (group == null) || (best(entry.skills(), group) != null);
+    }
+
+    /**
+     * The gunnery and piloting skills a person is measured by: those the given unit uses, or with no unit, those of
+     * the person's combat role, primary first. These are the skills the Personnel tab's aggregate combat column shows.
+     *
+     * @param person a person
+     * @param unit   the unit to measure against, or {@code null} to use the person's own combat role
+     *
+     * @return the gunnery skill's name then the piloting skill's, or none for someone with no combat role and no unit
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    static List<String> combatSkills(Person person, @Nullable Unit unit) {
+        Entity entity = (unit == null) ? null : unit.getEntity();
+        if (entity != null) {
+            return List.of(SkillType.getGunnerySkillFor(entity), SkillType.getDrivingSkillFor(entity));
+        }
+        PersonnelRole role = person.getPrimaryRole().isCombat() ? person.getPrimaryRole() : person.getSecondaryRole();
+        return switch (role) {
+            case MEKWARRIOR, LAM_PILOT -> List.of(SkillType.S_GUN_MEK, SkillType.S_PILOT_MEK);
+            case AEROSPACE_PILOT -> List.of(SkillType.S_GUN_AERO, SkillType.S_PILOT_AERO);
+            case VEHICLE_CREW_GROUND -> List.of(SkillType.S_GUN_VEE, SkillType.S_PILOT_GVEE);
+            case VEHICLE_CREW_NAVAL -> List.of(SkillType.S_GUN_VEE, SkillType.S_PILOT_NVEE);
+            case VEHICLE_CREW_VTOL -> List.of(SkillType.S_GUN_VEE, SkillType.S_PILOT_VTOL);
+            case CONVENTIONAL_AIRCRAFT_PILOT -> List.of(SkillType.S_GUN_JET, SkillType.S_PILOT_JET);
+            case VESSEL_PILOT, VESSEL_GUNNER -> List.of(SkillType.S_GUN_SPACE, SkillType.S_PILOT_SPACE);
+            case PROTOMEK_PILOT -> List.of(SkillType.S_GUN_PROTO, SkillType.S_PILOT_PROTO);
+            case BATTLE_ARMOUR -> List.of(SkillType.S_GUN_BA, SkillType.S_ANTI_MEK);
+            case SOLDIER -> List.of(SkillType.S_SMALL_ARMS, SkillType.S_ANTI_MEK);
+            default -> List.of();
+        };
+    }
+
+    /**
+     * Scores a person by their gunnery and piloting, higher being better: anyone with both ahead of anyone with one,
+     * then by their total level.
+     *
+     * @param entry a person
+     * @param unit  the unit to measure against, or {@code null} to use the person's own combat role
+     *
+     * @return the score
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    static int combatScore(PersonEntry entry, @Nullable Unit unit) {
+        int held = 0;
+        int total = 0;
+        for (String name : combatSkills(entry.person(), unit)) {
+            SkillEntry skill = entry.skills().get(name);
+            if (skill != null) {
+                held++;
+                total += skill.level();
+            }
+        }
+        return (held * SKILL_HELD_WEIGHT) + total;
+    }
+
+    /**
+     * The Assign page's order in use: ordering by skill needs the Skills filter set, so without it the list is best
+     * first.
+     *
+     * @return the order to list people in
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    AssignSort effectiveAssignSort() {
+        return ((assignSort == AssignSort.SKILL) && (skill == null)) ? AssignSort.BEST : assignSort;
+    }
+
+    /**
+     * How to reorder the Assign page's people, which arrive best first; a sort keeps that order among equals.
+     *
+     * @return the order, or {@code null} to keep them best first
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    @Nullable Comparator<PersonEntry> assignOrder() {
+        return switch (effectiveAssignSort()) {
+            case BEST -> null;
+            case COMBAT -> Comparator.comparingInt((PersonEntry entry) -> combatScore(entry, selectedUnit)).reversed();
+            case SCOUTING -> bestInGroupFirst(SkillGroup.SCOUTING);
+            case SKILL -> bestInGroupFirst(skill);
+        };
+    }
+
+    /**
+     * @param group a group of skills, or {@code null} for none
+     *
+     * @return an order putting the people with the highest level in the group's best skill first, and anyone with none
+     *       of its skills last
+     */
+    private static Comparator<PersonEntry> bestInGroupFirst(@Nullable SkillGroup group) {
+        return Comparator.comparingInt((PersonEntry entry) -> {
+            SkillEntry best = (group == null) ? null : best(entry.skills(), group);
+            return (best == null) ? Integer.MIN_VALUE : best.level();
+        }).reversed();
+    }
+
+    /**
+     * The skill group the rows show in place of gunnery and piloting: scouting while the list is ordered by it.
+     *
+     * @return the group, or {@code null} to show gunnery and piloting
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    @Nullable SkillGroup rowPrimarySkillGroup() {
+        return (effectiveAssignSort() == AssignSort.SCOUTING) ? SkillGroup.SCOUTING : null;
+    }
+
+    // endregion Skills
 }

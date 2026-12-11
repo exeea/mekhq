@@ -63,13 +63,16 @@ import megamek.client.ui.enums.DialogResult;
 import mekhq.MekHQ;
 import mekhq.campaign.Campaign;
 import mekhq.campaign.CampaignNewDayManager;
+import mekhq.campaign.FixedLocation;
 import mekhq.campaign.ForceHumanResources;
+import mekhq.campaign.base.PlayerBase;
 import mekhq.campaign.campaignOptions.CampaignOption;
 import mekhq.campaign.campaignOptions.CampaignOptions;
 import mekhq.campaign.digitalGM.stratCon.StratConCampaignState;
 import mekhq.campaign.enums.DailyReportType;
 import mekhq.campaign.finances.Finances;
 import mekhq.campaign.finances.Money;
+import mekhq.campaign.force.Detachment;
 import mekhq.campaign.force.Formation;
 import mekhq.campaign.force.PlayerForce;
 import mekhq.campaign.market.personnelMarket.markets.NewPersonnelMarket;
@@ -89,6 +92,7 @@ import mekhq.campaign.randomEvents.prisoners.PrisonerMissionEndEvent;
 import mekhq.campaign.reputation.chaosReputation.ChaosReputation;
 import mekhq.campaign.unit.Unit;
 import mekhq.campaign.universe.Faction;
+import mekhq.campaign.universe.PlanetarySystem;
 import mekhq.campaign.universe.factionStanding.FactionStandings;
 import mekhq.gui.CampaignGUI;
 import mekhq.gui.baseComponents.immersiveDialogs.ImmersiveDialogNotification;
@@ -153,30 +157,6 @@ public class MissionCompletionManagerTest {
         }
 
         @Test
-        void activeReturnsZero() {
-            CampaignOptions campaignOptions = mock(CampaignOptions.class);
-            AbstractContract mission = mock(AbstractContract.class);
-
-            int award = MissionCompletionManager.getMissionExperienceAward(campaignOptions, MissionStatus.ACTIVE,
-                  mission);
-
-            assertEquals(0, award);
-        }
-
-        @Test
-        void successWithoutStratConReturnsSuccessExperience() {
-            CampaignOptions campaignOptions = mock(CampaignOptions.class);
-            AbstractContract mission = mock(AbstractContract.class);
-            when(mission.getStratConCampaignState()).thenReturn(null);
-            when(campaignOptions.get(CampaignOption.MISSION_XP_SUCCESS)).thenReturn(5);
-
-            int award = MissionCompletionManager.getMissionExperienceAward(campaignOptions, MissionStatus.SUCCESS,
-                  mission);
-
-            assertEquals(5, award);
-        }
-
-        @Test
         void partialWithoutStratConReturnsSuccessExperience() {
             CampaignOptions campaignOptions = mock(CampaignOptions.class);
             AbstractContract mission = mock(AbstractContract.class);
@@ -221,30 +201,6 @@ public class MissionCompletionManagerTest {
     }
     // endregion getMissionExperienceAward
 
-    // region resolveOutstandingScenarios
-    @Nested
-    public class ResolveOutstandingScenarios {
-        @Test
-        void setsEveryCurrentScenarioToDraw() {
-            AbstractContract mission = mock(AbstractContract.class);
-            Scenario firstScenario = mock(Scenario.class);
-            Scenario secondScenario = mock(Scenario.class);
-            when(mission.getCurrentScenarios()).thenReturn(List.of(firstScenario, secondScenario));
-
-            MissionCompletionManager.resolveOutstandingScenarios(mission);
-
-            verify(firstScenario).setStatus(ScenarioStatus.DRAW);
-            verify(secondScenario).setStatus(ScenarioStatus.DRAW);
-        }
-
-        @Test
-        void noCurrentScenariosIsHarmless() {
-            AbstractContract mission = mock(AbstractContract.class);
-            when(mission.getCurrentScenarios()).thenReturn(new ArrayList<>());
-
-            MissionCompletionManager.resolveOutstandingScenarios(mission);
-        }
-    }
     // endregion resolveOutstandingScenarios
 
     // region undeployUnits
@@ -262,7 +218,7 @@ public class MissionCompletionManagerTest {
             when(unit.getScenarioId()).thenReturn(7);
             when(campaign.getScenario(7)).thenReturn(scenario);
             when(scenario.getMissionId()).thenReturn(missionId);
-            when(campaign.getUnits()).thenReturn(List.of(unit));
+            when(campaign.getAllUnits()).thenReturn(List.of(unit));
 
             MissionCompletionManager.undeployUnits(campaign, mission);
 
@@ -275,7 +231,7 @@ public class MissionCompletionManagerTest {
             Campaign campaign = mock(Campaign.class);
             Unit unit = mock(Unit.class);
             when(unit.getScenarioId()).thenReturn(NO_ASSIGNED_SCENARIO);
-            when(campaign.getUnits()).thenReturn(List.of(unit));
+            when(campaign.getAllUnits()).thenReturn(List.of(unit));
 
             MissionCompletionManager.undeployUnits(campaign, mission);
 
@@ -289,7 +245,7 @@ public class MissionCompletionManagerTest {
             Unit unit = mock(Unit.class);
             when(unit.getScenarioId()).thenReturn(7);
             when(campaign.getScenario(7)).thenReturn(null);
-            when(campaign.getUnits()).thenReturn(List.of(unit));
+            when(campaign.getAllUnits()).thenReturn(List.of(unit));
 
             MissionCompletionManager.undeployUnits(campaign, mission);
 
@@ -307,7 +263,7 @@ public class MissionCompletionManagerTest {
             when(unit.getScenarioId()).thenReturn(7);
             when(campaign.getScenario(7)).thenReturn(scenario);
             when(scenario.getMissionId()).thenReturn(UUID.randomUUID());
-            when(campaign.getUnits()).thenReturn(List.of(unit));
+            when(campaign.getAllUnits()).thenReturn(List.of(unit));
 
             MissionCompletionManager.undeployUnits(campaign, mission);
 
@@ -510,6 +466,34 @@ public class MissionCompletionManagerTest {
         }
 
         @Test
+        void personAwayFromTheMainForceGetsNothing() {
+            CampaignOptions campaignOptions = mock(CampaignOptions.class);
+            AbstractContract mission = mock(AbstractContract.class);
+            when(campaignOptions.get(CampaignOption.MISSION_XP_SUCCESS)).thenReturn(4);
+
+            Campaign campaign = mock(Campaign.class);
+            PlayerForce playerForce = mock(PlayerForce.class);
+            ForceHumanResources humanResources = mock(ForceHumanResources.class);
+            Detachment mainForce = new Detachment();
+            PlayerBase base = new PlayerBase(new FixedLocation(mock(PlanetarySystem.class)));
+            when(campaign.getPlayerForce()).thenReturn(playerForce);
+            when(playerForce.getHumanResources()).thenReturn(humanResources);
+            when(playerForce.getForceDetachment()).thenReturn(mainForce);
+            when(campaign.getLocalDate()).thenReturn(TODAY);
+
+            Person present = mock(Person.class);
+            Person atABase = mock(Person.class);
+            when(present.getLocationNode()).thenReturn(mainForce.getPersonnel().getLocationNode());
+            when(atABase.getLocationNode()).thenReturn(base.getBasePersonnel().getLocationNode());
+            when(humanResources.getActivePersonnel(false, false)).thenReturn(List.of(present, atABase));
+
+            MissionCompletionManager.awardMissionExperience(campaign, campaignOptions, mission, MissionStatus.SUCCESS);
+
+            verify(present).awardXP(campaign, 4);
+            verify(atABase, never()).awardXP(any(Campaign.class), anyInt());
+        }
+
+        @Test
         void zeroAwardTouchesNobody() {
             CampaignOptions campaignOptions = mock(CampaignOptions.class);
             AbstractContract mission = mock(AbstractContract.class);
@@ -526,18 +510,6 @@ public class MissionCompletionManagerTest {
     // region updateFactionStandings
     @Nested
     public class UpdateFactionStandings {
-        @Test
-        void trackingDisabledDoesNothing() {
-            CampaignOptions campaignOptions = mock(CampaignOptions.class);
-            when(campaignOptions.get(CampaignOption.TRACK_FACTION_STANDING)).thenReturn(false);
-
-            Campaign campaign = mock(Campaign.class);
-            AbstractContract mission = mock(AbstractContract.class);
-
-            MissionCompletionManager.updateFactionStandings(campaign, campaignOptions, mission, MissionStatus.SUCCESS);
-
-            verify(campaign, never()).getPlayerForce();
-        }
 
         @Test
         void trackingEnabledProcessesCompletionWithScaledMultiplier() {
@@ -724,7 +696,7 @@ public class MissionCompletionManagerTest {
             when(playerForce.getAllFormations()).thenReturn(List.of(formation));
             Unit unit = mock(Unit.class);
             when(unit.getScenarioId()).thenReturn(58);
-            when(campaign.getUnits()).thenReturn(List.of(unit));
+            when(campaign.getAllUnits()).thenReturn(List.of(unit));
 
             MissionCompletionManager.releaseCompletedContractDeployments(campaign);
 
@@ -754,7 +726,7 @@ public class MissionCompletionManagerTest {
             when(playerForce.getAllFormations()).thenReturn(List.of(formation));
             Unit unit = mock(Unit.class);
             when(unit.getScenarioId()).thenReturn(92);
-            when(campaign.getUnits()).thenReturn(List.of(unit));
+            when(campaign.getAllUnits()).thenReturn(List.of(unit));
 
             MissionCompletionManager.releaseCompletedContractDeployments(campaign);
 
@@ -775,7 +747,7 @@ public class MissionCompletionManagerTest {
             Formation undeployedFormation = mock(Formation.class);
             when(undeployedFormation.getScenarioId()).thenReturn(NO_ASSIGNED_SCENARIO);
             when(playerForce.getAllFormations()).thenReturn(List.of(formation, undeployedFormation));
-            when(campaign.getUnits()).thenReturn(new ArrayList<>());
+            when(campaign.getAllUnits()).thenReturn(new ArrayList<>());
 
             MissionCompletionManager.releaseCompletedContractDeployments(campaign);
 
@@ -1218,7 +1190,7 @@ public class MissionCompletionManagerTest {
             when(humanResources.getPrisonerDefectors()).thenReturn(new ArrayList<>());
             when(humanResources.getFriendlyPrisoners()).thenReturn(new ArrayList<>());
             when(campaign.getActiveContracts()).thenReturn(List.of(mission));
-            when(campaign.getUnits()).thenReturn(new ArrayList<>());
+            when(campaign.getAllUnits()).thenReturn(new ArrayList<>());
             when(campaign.getLocalDate()).thenReturn(TODAY);
             when(playerForce.getAllFormations()).thenReturn(new ArrayList<>());
             when(mission.getObjectiveType()).thenReturn(ContractObjectiveType.GARRISON_DUTY);

@@ -35,6 +35,7 @@ package mekhq.campaign;
 
 import static java.lang.Math.floor;
 import static java.lang.Math.max;
+import static java.lang.Math.min;
 import static megamek.common.compute.Compute.d6;
 import static megamek.common.compute.Compute.randomInt;
 import static mekhq.campaign.personnel.PersonUtility.setVeterancyAwardEligibility;
@@ -83,6 +84,8 @@ import mekhq.campaign.events.persons.PersonRemovedEvent;
 import mekhq.campaign.finances.Finances;
 import mekhq.campaign.finances.enums.TransactionType;
 import mekhq.campaign.force.Formation;
+import mekhq.campaign.location.ILocation;
+import mekhq.campaign.location.LocationUtils;
 import mekhq.campaign.log.MedicalLogger;
 import mekhq.campaign.market.personnelMarket.markets.NewPersonnelMarket;
 import mekhq.campaign.personnel.Bloodname;
@@ -146,9 +149,21 @@ public class ForceHumanResources {
     private transient Map<String, List<Person>> activePersonnelCache = new HashMap<>();
 
     private int asTechPool;
-    private int asTechPoolMinutes;
-    private int asTechPoolOvertime;
     private int medicPool;
+    /**
+     * AsTech time spent today with the main force. Like every place, only the time spent is kept: what is left is
+     * worked out from the AsTechs there now, so hiring, departures, status changes, deployments and arrivals need no
+     * bookkeeping of their own.
+     */
+    private final AsTechTimeSpent mainForceAsTechTime = new AsTechTimeSpent();
+    /** AsTech time spent today at each place away from the main force, keyed as {@link #findAsTechTimeSpent} describes. */
+    private final Map<Object, AsTechTimeSpent> awayAsTechTime = new IdentityHashMap<>();
+    /**
+     * The main force's AsTech minutes, and overtime, left as an older save kept them. They are turned into time spent
+     * once everyone is loaded; {@code null} once settled.
+     */
+    private @Nullable Integer savedAsTechPoolMinutes;
+    private @Nullable Integer savedAsTechPoolOvertime;
 
     /**
      * Map of PersonnelRole to temp crew pool size. Tracks TOTAL pool (not available). Use
@@ -425,33 +440,151 @@ public class ForceHumanResources {
     }
 
 
-    public void resetAsTechMinutes(CampaignOptions campaignOptions) {
-        asTechPoolMinutes = Person.PRIMARY_ROLE_SUPPORT_TIME * getNumberAsTechs(campaignOptions);
-        asTechPoolOvertime = Person.PRIMARY_ROLE_OVERTIME_SUPPORT_TIME * getNumberAsTechs(campaignOptions);
+    /**
+     * Gives the AsTechs a fresh day: no time has been spent yet at any place.
+     */
+    public void resetAsTechMinutes() {
+        mainForceAsTechTime.minutes = 0;
+        mainForceAsTechTime.overtime = 0;
+        savedAsTechPoolMinutes = null;
+        savedAsTechPoolOvertime = null;
+        awayAsTechTime.clear();
     }
 
-    public void setAsTechPoolMinutes(int minutes) {
-        asTechPoolMinutes = minutes;
+    /**
+     * Charges AsTech time at a work site, taking the normal minutes first and then the overtime. The charge is added to
+     * the time spent, never worked back from the time left, so time spent beyond what the AsTechs there now can give,
+     * say after some of them deploy, is kept.
+     *
+     * @param campaign      the campaign, which decides who is with the main force
+     * @param workSite      where the work is done, such as the unit being repaired; {@code null} for the main force
+     * @param asTechMinutes the AsTech minutes the work took, counting every AsTech who helped
+     */
+    public void spendAsTechTime(Campaign campaign, @Nullable ILocation workSite, int asTechMinutes) {
+        int fromMinutes = min(asTechMinutes, getAsTechPoolMinutes(campaign, workSite));
+        AsTechTimeSpent spent = findAsTechTimeSpent(campaign, workSite);
+        spent.minutes += fromMinutes;
+        spent.overtime += asTechMinutes - fromMinutes;
     }
 
-    public int getAsTechPoolMinutes() {
-        return asTechPoolMinutes;
+    /**
+     * @param campaign the campaign, which decides who is with the main force
+     * @param workSite where the work is done, such as the unit being repaired; {@code null} for the main force
+     *
+     * @return the AsTech minutes left today at the work site
+     */
+    public int getAsTechPoolMinutes(Campaign campaign, @Nullable ILocation workSite) {
+        return max(0, getPossibleAsTechPoolMinutes(campaign, workSite) - findAsTechTimeSpent(campaign, workSite).minutes);
     }
 
-    public void setAsTechPoolOvertime(int overtime) {
-        asTechPoolOvertime = overtime;
+    /**
+     * @param campaign the campaign, which decides who is with the main force
+     * @param workSite where the work is done, such as the unit being repaired; {@code null} for the main force
+     * @param minutes  the AsTech minutes left today at the work site
+     */
+    public void setAsTechPoolMinutes(Campaign campaign, @Nullable ILocation workSite, int minutes) {
+        findAsTechTimeSpent(campaign, workSite).minutes = getPossibleAsTechPoolMinutes(campaign, workSite) - minutes;
     }
 
-    public int getAsTechPoolOvertime() {
-        return asTechPoolOvertime;
+    /**
+     * @param campaign the campaign, which decides who is with the main force
+     * @param workSite where the work is done, such as the unit being repaired; {@code null} for the main force
+     *
+     * @return the AsTech overtime minutes left today at the work site
+     */
+    public int getAsTechPoolOvertime(Campaign campaign, @Nullable ILocation workSite) {
+        return max(0, getPossibleAsTechPoolOvertime(campaign, workSite) - findAsTechTimeSpent(campaign, workSite).overtime);
     }
 
-    public int getPossibleAsTechPoolMinutes(CampaignOptions campaignOptions) {
-        return 480 * getNumberPrimaryAsTechs(campaignOptions) + 240 * getNumberSecondaryAsTechs(campaignOptions);
+    /**
+     * @param campaign the campaign, which decides who is with the main force
+     * @param workSite where the work is done, such as the unit being repaired; {@code null} for the main force
+     * @param overtime the AsTech overtime minutes left today at the work site
+     */
+    public void setAsTechPoolOvertime(Campaign campaign, @Nullable ILocation workSite, int overtime) {
+        findAsTechTimeSpent(campaign, workSite).overtime = getPossibleAsTechPoolOvertime(campaign, workSite) - overtime;
     }
 
-    public int getPossibleAsTechPoolOvertime(CampaignOptions campaignOptions) {
-        return 240 * getNumberPrimaryAsTechs(campaignOptions) + 120 * getNumberSecondaryAsTechs(campaignOptions);
+    /**
+     * Finds the AsTech time spent today at a work site's place. What is left is worked out from the full day of the
+     * AsTechs there now, the same as the AsTech time warning weighs it, so AsTechs who arrive, join, leave or change
+     * status change it straight away without giving back time already spent. Away from the main force, the time is
+     * kept by {@link LocationUtils#findPlaceKey}, so on the way somewhere only those travelling together share it.
+     *
+     * <p>Only the main force's time is saved, so the AsTechs at other places start a loaded campaign afresh.</p>
+     */
+    private AsTechTimeSpent findAsTechTimeSpent(Campaign campaign, @Nullable ILocation workSite) {
+        if (LocationUtils.isWithMainForce(workSite, campaign)) {
+            settleSavedAsTechTime(campaign);
+            return mainForceAsTechTime;
+        }
+        return awayAsTechTime.computeIfAbsent(LocationUtils.findPlaceKey(workSite, campaign),
+              key -> new AsTechTimeSpent());
+    }
+
+    /** The AsTech minutes, and overtime minutes, spent today at one place. */
+    private static final class AsTechTimeSpent {
+        private int minutes;
+        private int overtime;
+    }
+
+    /**
+     * Records the main force's AsTech minutes left, as read from an older save. They become time spent once everyone
+     * is loaded, see {@link #settleSavedAsTechTime}.
+     *
+     * @param minutes the AsTech minutes left when the campaign was saved
+     */
+    public void setSavedAsTechPoolMinutes(int minutes) {
+        savedAsTechPoolMinutes = minutes;
+    }
+
+    /**
+     * Records the main force's AsTech overtime left, as read from an older save. It becomes time spent once everyone
+     * is loaded, see {@link #settleSavedAsTechTime}.
+     *
+     * @param overtime the AsTech overtime minutes left when the campaign was saved
+     */
+    public void setSavedAsTechPoolOvertime(int overtime) {
+        savedAsTechPoolOvertime = overtime;
+    }
+
+    /**
+     * Turns the main force's AsTech time left, as an older save kept it, into time spent, so a loaded campaign has the
+     * time left that it was saved with. Call once everyone is loaded and placed; later calls do nothing.
+     *
+     * @param campaign the campaign, which decides who is with the main force
+     */
+    public void settleSavedAsTechTime(Campaign campaign) {
+        if (savedAsTechPoolMinutes != null) {
+            mainForceAsTechTime.minutes = getPossibleAsTechPoolMinutes(campaign, null) - savedAsTechPoolMinutes;
+            savedAsTechPoolMinutes = null;
+        }
+        if (savedAsTechPoolOvertime != null) {
+            mainForceAsTechTime.overtime = getPossibleAsTechPoolOvertime(campaign, null) - savedAsTechPoolOvertime;
+            savedAsTechPoolOvertime = null;
+        }
+    }
+
+    /**
+     * @param campaign the campaign, which decides who is with the main force
+     * @param workSite where the work is done; {@code null} for the main force
+     *
+     * @return the AsTech minutes a full day gives the AsTechs at the work site
+     */
+    public int getPossibleAsTechPoolMinutes(Campaign campaign, @Nullable ILocation workSite) {
+        return Person.PRIMARY_ROLE_SUPPORT_TIME * countAsTechsAt(campaign, workSite, true)
+                     + Person.SECONDARY_ROLE_SUPPORT_TIME * countAsTechsAt(campaign, workSite, false);
+    }
+
+    /**
+     * @param campaign the campaign, which decides who is with the main force
+     * @param workSite where the work is done; {@code null} for the main force
+     *
+     * @return the AsTech overtime minutes a full day gives the AsTechs at the work site
+     */
+    public int getPossibleAsTechPoolOvertime(Campaign campaign, @Nullable ILocation workSite) {
+        return Person.PRIMARY_ROLE_OVERTIME_SUPPORT_TIME * countAsTechsAt(campaign, workSite, true)
+                     + Person.SECONDARY_ROLE_OVERTIME_SUPPORT_TIME * countAsTechsAt(campaign, workSite, false);
     }
 
     public void setAsTechPool(int size) {
@@ -483,15 +616,11 @@ public class ForceHumanResources {
 
     public void increaseAsTechPool(Campaign campaign, int i) {
         asTechPool += i;
-        asTechPoolMinutes += (480 * i);
-        asTechPoolOvertime += (240 * i);
         MekHQ.triggerEvent(new AsTechPoolChangedEvent(campaign, i));
     }
 
     public void decreaseAsTechPool(Campaign campaign, int i) {
         asTechPool = max(0, asTechPool - i);
-        asTechPoolMinutes = max(0, asTechPoolMinutes - 480 * i);
-        asTechPoolOvertime = max(0, asTechPoolOvertime - 240 * i);
         MekHQ.triggerEvent(new AsTechPoolChangedEvent(campaign, -i));
     }
 
@@ -556,17 +685,76 @@ public class ForceHumanResources {
         return asTechs;
     }
 
+    /**
+     * Counts the AsTechs at a work site. The temporary AsTechs stay with the main force, so they only help there.
+     *
+     * @param campaign the campaign, which decides who is with the main force
+     * @param workSite where the work is done, such as the unit being repaired; {@code null} for the main force
+     *
+     * @return how many AsTechs can help at the work site
+     */
+    public int getNumberAsTechsAt(Campaign campaign, @Nullable ILocation workSite) {
+        return countAsTechsAt(campaign, workSite, true) + countAsTechsAt(campaign, workSite, false);
+    }
+
+    /** How many AsTechs this person counts as: one, plus their skill bonus when Useful AsTechs is on. */
+    private static int getAsTechWeight(Campaign campaign, Person asTech) {
+        boolean isUseUsefulAsTechs = campaign.getCampaignOptions().get(CampaignOption.USE_USEFUL_AS_TECHS);
+        return 1 + (isUseUsefulAsTechs ? asTech.getAdvancedAsTechContribution() : 0);
+    }
+
+    /**
+     * Whether the daily pool counts this person's AsTech time: active, employed, not a prisoner and not deployed. Their
+     * role and place are checked separately.
+     */
+    private static boolean isOnAsTechDuty(Person person) {
+        return person.getStatus().isActiveFlexible() && person.isEmployed()
+                     && !person.getPrisonerStatus().isCurrentPrisoner() && !person.isDeployed();
+    }
+
+    private int countAsTechsAt(Campaign campaign, @Nullable ILocation workSite, boolean isPrimary) {
+        boolean isAtMainForce = LocationUtils.isWithMainForce(workSite, campaign);
+
+        int asTechs = (isPrimary && isAtMainForce) ? getTemporaryAsTechPool() : 0;
+        for (Person person : getActivePersonnel(false, false)) {
+            PersonnelRole role = isPrimary ? person.getPrimaryRole() : person.getSecondaryRole();
+            if (!role.isAstech() || !isOnAsTechDuty(person)) {
+                continue;
+            }
+            boolean isAtWorkSite = isAtMainForce ?
+                                         LocationUtils.isWithMainForce(person, campaign) :
+                                         LocationUtils.areSameEffectiveLocation(person, workSite);
+            if (isAtWorkSite) {
+                asTechs += getAsTechWeight(campaign, person);
+            }
+        }
+        return asTechs;
+    }
+
+    /**
+     * Works out how many AsTechs at a work site can help with a job, from the time they have left today.
+     *
+     * @param minutes           the minutes the job takes
+     * @param alreadyOvertime   whether the tech is already working overtime on it
+     * @param isOvertimeAllowed whether the campaign allows overtime
+     * @param campaign          the campaign, which decides who is with the main force
+     * @param workSite          where the work is done, such as the unit being repaired; {@code null} for the main
+     *                          force
+     *
+     * @return how many AsTechs help, at most {@link MHQConstants#AS_TECH_TEAM_SIZE}
+     */
     public int getAvailableAsTechs(final int minutes, final boolean alreadyOvertime, boolean isOvertimeAllowed,
-          CampaignOptions campaignOptions) {
+          Campaign campaign, @Nullable ILocation workSite) {
         if (minutes == 0) {
             return 0;
         }
 
-        int availableHelp = (int) floor(((double) asTechPoolMinutes) / minutes);
+        final int poolMinutes = getAsTechPoolMinutes(campaign, workSite);
+        int availableHelp = (int) floor(((double) poolMinutes) / minutes);
         if (isOvertimeAllowed && (availableHelp < MHQConstants.AS_TECH_TEAM_SIZE)) {
             final int shortMod = getShorthandedMod(availableHelp, false);
-            final int remainingMinutes = asTechPoolMinutes - availableHelp * minutes;
-            final int extraHelp = (remainingMinutes + asTechPoolOvertime) / minutes;
+            final int remainingMinutes = poolMinutes - availableHelp * minutes;
+            final int extraHelp = (remainingMinutes + getAsTechPoolOvertime(campaign, workSite)) / minutes;
             final int helpNeeded = MHQConstants.AS_TECH_TEAM_SIZE - availableHelp;
             if (alreadyOvertime && (shortMod > 0)) {
                 availableHelp += extraHelp;
@@ -576,7 +764,7 @@ public class ForceHumanResources {
                 }
             }
         }
-        return Math.min(Math.min(availableHelp, MHQConstants.AS_TECH_TEAM_SIZE), getNumberAsTechs(campaignOptions));
+        return Math.min(Math.min(availableHelp, MHQConstants.AS_TECH_TEAM_SIZE), getNumberAsTechsAt(campaign, workSite));
     }
 
     public int getShorthandedMod(int availableHelp, boolean medicalStaff) {
@@ -1234,6 +1422,51 @@ public class ForceHumanResources {
     }
 
     /**
+     * Checks whether the campaign's rank restriction on automatic random portraits allows the given person to receive
+     * one.
+     *
+     * <p>When {@link CampaignOption#RANDOM_PORTRAITS_FOR_OFFICERS_ONLY} is disabled, every person passes. When it is
+     * enabled, only persons currently holding an officer rank pass. This does not check the per-role portrait
+     * settings, and it does not apply to portraits the player assigns manually.</p>
+     *
+     * @param campaignOptions the campaign options
+     * @param person          the person to check
+     *
+     * @return {@code true} if the person's rank permits an automatically assigned random portrait
+     */
+    public static boolean isRankEligibleForRandomPortrait(CampaignOptions campaignOptions, final Person person) {
+        return !campaignOptions.get(CampaignOption.RANDOM_PORTRAITS_FOR_OFFICERS_ONLY) ||
+                     person.getRank().isOfficer();
+    }
+
+    /**
+     * Assigns a random portrait to a person who has just changed rank, if the campaign is set to give random portraits
+     * to officers only.
+     *
+     * <p>This only has an effect when the officers-only option is enabled, the person now holds an officer rank, their
+     * primary role is enabled for random portraits, and they do not already have a portrait.</p>
+     *
+     * @param campaign the campaign
+     * @param person   the person whose rank has changed
+     */
+    public void assignRandomPortraitOnRankChange(Campaign campaign, final Person person) {
+        final CampaignOptions campaignOptions = campaign.getCampaignOptions();
+        if (!campaignOptions.get(CampaignOption.RANDOM_PORTRAITS_FOR_OFFICERS_ONLY) ||
+                  !person.getRank().isOfficer() ||
+                  !person.getPortrait().hasDefaultFilename() ||
+                  !campaignOptions.isUsePortraitForRole(person.getPrimaryRole())) {
+            return;
+        }
+
+        if (campaignOptions.get(CampaignOption.NO_RANDOM_PORTRAITS_FOR_CHILDREN) &&
+                  person.isChild(campaign.getLocalDate(), false)) {
+            return;
+        }
+
+        assignRandomPortraitFor(campaignOptions, person);
+    }
+
+    /**
      * Assigns a random origin to a {@link Person}.
      *
      * @param campaign        the campaign
@@ -1643,12 +1876,14 @@ public class ForceHumanResources {
                     hr.asTechPool = MathUtility.parseInt(childNode.getTextContent().trim());
                 } else if (nodeName.equalsIgnoreCase("asTechPoolMinutes") ||
                                  nodeName.equalsIgnoreCase("astechPoolMinutes")) {
-                    hr.asTechPoolMinutes = MathUtility.parseInt(
-                          childNode.getTextContent().trim());
+                    hr.setSavedAsTechPoolMinutes(MathUtility.parseInt(childNode.getTextContent().trim()));
                 } else if (nodeName.equalsIgnoreCase("asTechPoolOvertime") ||
                                  nodeName.equalsIgnoreCase("astechPoolOvertime")) {
-                    hr.asTechPoolOvertime = MathUtility.parseInt(
-                          childNode.getTextContent().trim());
+                    hr.setSavedAsTechPoolOvertime(MathUtility.parseInt(childNode.getTextContent().trim()));
+                } else if (nodeName.equalsIgnoreCase("asTechMinutesSpent")) {
+                    hr.mainForceAsTechTime.minutes = MathUtility.parseInt(childNode.getTextContent().trim());
+                } else if (nodeName.equalsIgnoreCase("asTechOvertimeSpent")) {
+                    hr.mainForceAsTechTime.overtime = MathUtility.parseInt(childNode.getTextContent().trim());
                 } else if (nodeName.equalsIgnoreCase("medicPool")) {
                     hr.medicPool = MathUtility.parseInt(childNode.getTextContent().trim());
                 } else if (nodeName.equalsIgnoreCase("tempCrewPools")) {
@@ -1944,7 +2179,7 @@ public class ForceHumanResources {
         LocalDate currentDay = campaign.getLocalDate();
 
         // Assign a random portrait after we generate a new person
-        if (campaignOptions.isUsePortraitForRole(primaryRole)) {
+        if (campaignOptions.isUsePortraitForRole(primaryRole) && isRankEligibleForRandomPortrait(campaignOptions, person)) {
             if (!campaignOptions.get(CampaignOption.NO_RANDOM_PORTRAITS_FOR_CHILDREN) || !person.isChild(currentDay, false)) {
                 assignRandomPortraitFor(campaignOptions, person);
             }
@@ -2055,13 +2290,6 @@ public class ForceHumanResources {
     }
 
     /**
-     * If the person does not already have a bloodname, assigns a chance of having one based on skill and rank.
-     *
-     * @param campaign   the campaign
-     * @param person     the bloodname candidate
-     * @param ignoreDice if true, skips the random roll and assigns a bloodname automatically
-     */
-    /**
      * The hardest a Bloodname roll can get. 2d6 reaches 12, so a target above this could never be met
      * and a warrior on it still has one chance in thirty-six.
      */
@@ -2078,6 +2306,13 @@ public class ForceHumanResources {
      */
     private static final int LEGACY_IN_USE_DENOMINATOR = 4;
 
+    /**
+     * If the person does not already have a bloodname, assigns a chance of having one based on skill and rank.
+     *
+     * @param campaign   the campaign
+     * @param person     the bloodname candidate
+     * @param ignoreDice if true, skips the random roll and assigns a bloodname automatically
+     */
     public void checkBloodnameAdd(Campaign campaign, Person person, boolean ignoreDice) {
         checkBloodnameAdd(campaign, person, ignoreDice, 0);
     }
@@ -2350,11 +2585,7 @@ public class ForceHumanResources {
         LocalDate currentDay = campaign.getLocalDate();
         person.changeStatus(campaign, currentDay, PersonnelStatus.ACTIVE);
         person.setRecruitment(currentDay);
-
-        if (person.isAstech()) {
-            asTechPoolMinutes += Person.PRIMARY_ROLE_SUPPORT_TIME;
-            asTechPoolOvertime += Person.PRIMARY_ROLE_OVERTIME_SUPPORT_TIME;
-        }
+        invalidateActivePersonnelCache();
 
         MekHQ.triggerEvent(new PersonNewEvent(person));
     }
@@ -2508,40 +2739,7 @@ public class ForceHumanResources {
             child.setOriginFaction(person.getOriginFaction());
             child.setOriginPlanet(person.getOriginPlanet());
 
-            int age = child.getAge(localDate);
-
-            if (age < 16) {
-                child.removeAllSkills();
-            } else if (age < 18) {
-                child.limitSkills(0);
-            }
-
-            Enumeration<IOption> options = new PersonnelOptions().getOptions(PersonnelOptions.LVL3_ADVANTAGES);
-            for (IOption option : Collections.list(options)) {
-                child.getOptions().getOption(option.getName()).clearValue();
-            }
-
-            rerollBackgroundChildEducation(campaign, child);
-
-            int experienceLevel = child.getExperienceLevel(campaign.getCampaignOptions(),
-                  campaign.getPlayerForce().isClanForce(),
-                  campaign.getLocalDate(),
-                  false,
-                  false);
-
-            if (experienceLevel <= 0) {
-                child.setLoyalty(d6(3) + 2);
-            } else if (experienceLevel == 1) {
-                child.setLoyalty(d6(3) + 1);
-            } else {
-                child.setLoyalty(d6(3));
-            }
-
-            if (experienceLevel >= 0) {
-                AbstractSpecialAbilityGenerator specialAbilityGenerator = new DefaultSpecialAbilityGenerator();
-                specialAbilityGenerator.setSkillPreferences(campaign.getRandomSkillPreferences());
-                specialAbilityGenerator.generateSpecialAbilities(campaign, child, experienceLevel);
-            }
+            prepareNonInfantChild(campaign, child);
 
             recruitPerson(campaign, child, PrisonerStatus.FREE, true, false, false, true);
 
@@ -2592,6 +2790,59 @@ public class ForceHumanResources {
         }
 
         MekHQ.triggerEvent(new PersonChangedEvent(mother));
+    }
+
+    /**
+     * Brings a child whose date of birth lies in the past in line with their real age.
+     *
+     * <p>Children are generated with a random adult age, which is used to roll their skills, special abilities,
+     * education, and titles. Once their date of birth has been set, this method trims their skills to suit their age,
+     * re-rolls their education, and sets their loyalty and special abilities based on their resulting experience
+     * level.</p>
+     *
+     * <p>The child is <b>not</b> recruited, so the caller can choose how they join the campaign.</p>
+     *
+     * @param campaign the current campaign
+     * @param child    the child to update, whose date of birth must already be set
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    public static void prepareNonInfantChild(Campaign campaign, Person child) {
+        int age = child.getAge(campaign.getLocalDate());
+
+        if (age < 16) {
+            child.removeAllSkills();
+        } else if (age < 18) {
+            child.limitSkills(0);
+        }
+
+        Enumeration<IOption> options = new PersonnelOptions().getOptions(PersonnelOptions.LVL3_ADVANTAGES);
+        for (IOption option : Collections.list(options)) {
+            child.getOptions().getOption(option.getName()).clearValue();
+        }
+
+        rerollBackgroundChildEducation(campaign, child);
+
+        int experienceLevel = child.getExperienceLevel(campaign.getCampaignOptions(),
+              campaign.getPlayerForce().isClanForce(),
+              campaign.getLocalDate(),
+              false,
+              false);
+
+        if (experienceLevel <= 0) {
+            child.setLoyalty(d6(3) + 2);
+        } else if (experienceLevel == 1) {
+            child.setLoyalty(d6(3) + 1);
+        } else {
+            child.setLoyalty(d6(3));
+        }
+
+        if (experienceLevel >= 0) {
+            AbstractSpecialAbilityGenerator specialAbilityGenerator = new DefaultSpecialAbilityGenerator();
+            specialAbilityGenerator.setSkillPreferences(campaign.getRandomSkillPreferences());
+            specialAbilityGenerator.generateSpecialAbilities(campaign, child, experienceLevel);
+        }
     }
 
     /**
@@ -2697,14 +2948,10 @@ public class ForceHumanResources {
             }
         }
 
-        if (employ) {
-            if (person.isAstech()) {
-                asTechPoolMinutes += Person.PRIMARY_ROLE_SUPPORT_TIME;
-                asTechPoolOvertime += Person.PRIMARY_ROLE_OVERTIME_SUPPORT_TIME;
-            }
-        } else {
+        if (!employ) {
             person.setStatus(PersonnelStatus.CAMP_FOLLOWER);
         }
+        invalidateActivePersonnelCache();
 
         person.setPrisonerStatus(campaign, prisonerStatus, log);
 
@@ -2819,11 +3066,8 @@ public class ForceHumanResources {
 
         personnel.remove(person.getId());
         person.setParent(null);
+        invalidateActivePersonnelCache();
 
-        if (person.isAstech()) {
-            asTechPoolMinutes = max(0, asTechPoolMinutes - Person.PRIMARY_ROLE_SUPPORT_TIME);
-            asTechPoolOvertime = max(0, asTechPoolOvertime - Person.PRIMARY_ROLE_OVERTIME_SUPPORT_TIME);
-        }
         MekHQ.triggerEvent(new PersonRemovedEvent(person));
     }
 
@@ -2957,8 +3201,10 @@ public class ForceHumanResources {
 
         // Pool fields
         MHQXMLUtility.writeSimpleXMLTag(writer, indent, "asTechPool", asTechPool);
-        MHQXMLUtility.writeSimpleXMLTag(writer, indent, "asTechPoolMinutes", asTechPoolMinutes);
-        MHQXMLUtility.writeSimpleXMLTag(writer, indent, "asTechPoolOvertime", asTechPoolOvertime);
+        // The time spent, not the time left, so time spent beyond what the AsTechs there now can give is kept
+        settleSavedAsTechTime(campaign);
+        MHQXMLUtility.writeSimpleXMLTag(writer, indent, "asTechMinutesSpent", mainForceAsTechTime.minutes);
+        MHQXMLUtility.writeSimpleXMLTag(writer, indent, "asTechOvertimeSpent", mainForceAsTechTime.overtime);
         MHQXMLUtility.writeSimpleXMLTag(writer, indent, "medicPool", medicPool);
 
         // Temp crew pools

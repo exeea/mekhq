@@ -49,6 +49,7 @@ import mekhq.campaign.Campaign;
 import mekhq.campaign.JumpPath;
 import mekhq.campaign.NavigationRouteAnalysis.PathAssessment;
 import mekhq.campaign.NavigationRouteAnalysis.Severity;
+import mekhq.campaign.campaignOptions.CampaignOption;
 import mekhq.campaign.finances.Money;
 import mekhq.campaign.market.personnelMarket.markets.NewPersonnelMarket;
 import mekhq.campaign.mission.utilities.TransportCostCalculations;
@@ -84,7 +85,7 @@ public final class BeginTransit {
     /**
      * Sets the force out on {@code jumpPath}, assessed as {@code routeAssessment}, once the player confirms it.
      *
-     * @return whether the force set out; not when it can't, or the player held back
+     * @return whether the force set out; not when it can't, the player held back, or the journey couldn't be paid for
      */
     public static boolean begin(Campaign campaign, JumpPath jumpPath, @Nullable PathAssessment routeAssessment) {
         AbstractLocation currentLocation = campaign.getPlayerForce().getForceDetachment().getCurrentLocation();
@@ -116,11 +117,14 @@ public final class BeginTransit {
         TransportCostCalculations transportCostCalculations = campaign.getTransportCostCalculation(EXP_REGULAR);
         Money journeyCost = transportCostCalculations.calculateCostForEntireJourney(duration, jumpPath);
 
+        boolean isPayForTransport = campaign.getCampaignOptions().get(CampaignOption.PAY_FOR_TRANSPORT);
         String jumpReport = TransportCostCalculations.performJumpTransaction(campaign.getPlayerForce().getFinances(),
-              jumpPath, campaign.getLocalDate(), journeyCost, campaign.getCurrentSystem());
+              jumpPath, campaign.getLocalDate(), journeyCost, campaign.getCurrentSystem(), isPayForTransport);
 
+        // The force only sets out once the journey is paid for (or free)
         if (!jumpReport.isBlank()) {
             campaign.addReport(GENERAL, jumpReport);
+            return false;
         }
 
         currentLocation.setJumpPath(jumpPath);

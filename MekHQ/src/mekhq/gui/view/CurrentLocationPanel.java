@@ -37,11 +37,13 @@ import static mekhq.campaign.market.personnelMarket.enums.PersonnelMarketStyle.P
 import static mekhq.campaign.personnel.skills.SkillType.EXP_REGULAR;
 
 import java.awt.Color;
+import java.awt.Dimension;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.io.File;
 import java.time.LocalDate;
+import java.util.StringJoiner;
 import javax.swing.JLabel;
 import javax.swing.UIManager;
 
@@ -109,7 +111,8 @@ public class CurrentLocationPanel extends ScalingWidthConstrainedPanel {
      * Constructs a new {@code CurrentLocationPanel}.
      *
      * @param minWidth              the minimum enforced width of the panel in pixels
-     * @param maxWidth              the maximum enforced width of the panel in pixels
+     * @param maxWidth              the width the panel grows to in pixels; only exceeded when the location text needs
+     *                              more room
      * @param iconMaxHeight         the maximum enforced height of the location image in pixels
      * @param campaign              the active {@link Campaign} instance
      * @param openRecruitmentDialog a {@link Runnable} that triggers the opening of the Recruitment Dialog UI
@@ -171,6 +174,28 @@ public class CurrentLocationPanel extends ScalingWidthConstrainedPanel {
     }
 
     @Override
+    public Dimension getPreferredSize() {
+        return widenToFitContent(super.getPreferredSize());
+    }
+
+    @Override
+    public Dimension getMaximumSize() {
+        return widenToFitContent(super.getMaximumSize());
+    }
+
+    /**
+     * Widens the given size, if needed, so that the location text is not cut off. The text lines cannot wrap, as the
+     * top panel has no height to spare for a third line.
+     *
+     * @param size the size to widen
+     *
+     * @return a size of the same height that is at least as wide as the panel's content
+     */
+    private Dimension widenToFitContent(Dimension size) {
+        return new Dimension(Math.max(size.width, getLayout().preferredLayoutSize(this).width), size.height);
+    }
+
+    @Override
     public void updateUI() {
         super.updateUI();
         // The labels embed theme-dependent HTML colours, so rebuild them after a theme change. The campaign is still
@@ -226,7 +251,7 @@ public class CurrentLocationPanel extends ScalingWidthConstrainedPanel {
             lblLocationPrimaryInfo.setText(getPlanetaryConditionsInfo());
             lblLocationPrimaryInfo.setToolTipText(getTextAt("info.atmosphere.tooltip"));
             lblLocationSecondaryInfo.setText(getSocioIndustrialInfo());
-            lblLocationSecondaryInfo.setToolTipText(getTextAt("info.socioIndustrial.tooltip"));
+            lblLocationSecondaryInfo.setToolTipText(getSocioIndustrialTooltip());
         } else {
             lblLocationPrimaryInfo.setText(getCourseInfo());
             lblLocationPrimaryInfo.setToolTipText(Strings.EMPTY);
@@ -306,7 +331,7 @@ public class CurrentLocationPanel extends ScalingWidthConstrainedPanel {
         if (atmosphere.isTainted() || atmosphere.isToxic()) {
             atmosphereColor = ReportingUtilities.getNegativeColor();
         }
-        String atmosphereLabel = atmosphere.isBreathable() ? "" : atmosphere.toString();
+        String atmosphereLabel = getShortAtmosphereLabel(atmosphere);
 
         String pressureColor = getDefaultFontHexColor();
         if (pressure.isTrace() || pressure.isVeryHigh()) {
@@ -314,7 +339,7 @@ public class CurrentLocationPanel extends ScalingWidthConstrainedPanel {
         } else if (pressure.isVacuum()) {
             pressureColor = ReportingUtilities.getNegativeColor();
         }
-        String pressureLabel = pressure.isStandard() ? "" : pressure.name().toLowerCase();
+        String pressureLabel = pressure.isStandard() ? "" : pressure.name().toLowerCase().replace('_', ' ');
         if (pressure.isHigh() || pressure.isVeryHigh()) {
             pressureLabel += " pressure";
         }
@@ -344,6 +369,23 @@ public class CurrentLocationPanel extends ScalingWidthConstrainedPanel {
         return getFormattedTextAt("info.atmosphere",
               atmosphereColor, atmosphereLabel, pressureColor, pressureLabel,
               temperatureColor, temperature, gravityColor, gravity);
+    }
+
+    /**
+     * Returns a label for the atmosphere that is short enough for the top panel. The tooltip explains the shortened
+     * names.
+     *
+     * @param atmosphere the atmosphere to describe
+     *
+     * @return the short label, or an empty string for breathable air
+     */
+    private static String getShortAtmosphereLabel(AtmosphericTaint atmosphere) {
+        return switch (atmosphere) {
+            case BREATHABLE -> "";
+            case TAINTED_POISON -> getTextAt("info.atmosphere.taintedPoison");
+            case TOXIC_POISON -> getTextAt("info.atmosphere.toxicPoison");
+            case TAINTED_CAUSTIC, TAINTED_FLAME, TOXIC_CAUSTIC, TOXIC_FLAME -> atmosphere.toString();
+        };
     }
 
     /**
@@ -426,6 +468,38 @@ public class CurrentLocationPanel extends ScalingWidthConstrainedPanel {
               getFontColor(status.industry), status.industry.getName(),
               getFontColor(status.output), status.output.getName(),
               getPopulationFontColor(population), populationLabel);
+    }
+
+    /**
+     * @return the socio-industrial tooltip, listing the acquisition modifiers set in the campaign options for each
+     *       rating that can still supply parts
+     */
+    private String getSocioIndustrialTooltip() {
+        CampaignOptions options = campaign.getCampaignOptions();
+        StringJoiner techModifiers = new StringJoiner(", ");
+        for (PlanetarySophistication sophistication : PlanetarySophistication.values()) {
+            if (sophistication != PlanetarySophistication.REGRESSED) {
+                techModifiers.add(formatRatingModifier(sophistication.getName(),
+                      options.getPlanetTechAcquisitionBonus(sophistication)));
+            }
+        }
+        StringJoiner industryModifiers = new StringJoiner(", ");
+        StringJoiner outputModifiers = new StringJoiner(", ");
+        for (PlanetaryRating rating : PlanetaryRating.values()) {
+            if (rating != PlanetaryRating.F) {
+                industryModifiers.add(formatRatingModifier(rating.getName(),
+                      options.getPlanetIndustryAcquisitionBonus(rating)));
+                outputModifiers.add(formatRatingModifier(rating.getName(),
+                      options.getPlanetOutputAcquisitionBonus(rating)));
+            }
+        }
+        return getFormattedTextAt("info.socioIndustrial.tooltip", techModifiers.toString(),
+              industryModifiers.toString(), outputModifiers.toString());
+    }
+
+    private static String formatRatingModifier(String ratingName, int modifier) {
+        String signedModifier = (modifier > 0) ? "+" + modifier : String.valueOf(modifier);
+        return getFormattedTextAt("info.socioIndustrial.modifier", ratingName, signedModifier);
     }
 
     private static String getFontColor(PlanetarySophistication rating) {

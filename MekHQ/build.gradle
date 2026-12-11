@@ -251,8 +251,13 @@ ext {
             '--add-opens',
             'java.base/java.util.concurrent=ALL-UNNAMED',
             '-Dsun.awt.disablegrab=true',
-            // The JIT's fast Base64 decoder can write past its buffer on AVX-512 CPUs, and unit icons from other
-            // players are Base64; MegaMek's mmJvmOptions turn it off for the same reason.
+            // Windows: draw glyphs with the JDK rasterizer, not GDI, so letter spacing stays even at fractional font
+            // sizes (MekHQ #11387). See FontRenderingDefaults.
+            '-Dsun.java2d.font.scaler=jdk',
+            // Java4Shell (CVE-2026-114938): the JIT's fast Base64 decoder can write past its buffer on AVX-512 CPUs,
+            // and unit icons, MUL files and campaign journals are Base64. This uses the plain decoder instead. Base64
+            // decoding is rare, so there is no noticeable cost. Remove once Java 21 builds before the fix are no
+            // longer supported.
             '-XX:-UseBASE64Intrinsics'
     ]
 
@@ -300,6 +305,7 @@ dependencies {
     implementation 'org.apache.pdfbox:pdfbox:3.0.7'
 
     implementation 'org.commonmark:commonmark:0.28.0'
+    implementation 'org.commonmark:commonmark-ext-gfm-tables:0.28.0'
 
     implementation 'org.jfree:jfreechart:1.5.6'
 
@@ -312,7 +318,8 @@ dependencies {
     // Required for mml printing scaled vector graphics (SVG) - Eclipse IDE Compatibility.
     runtimeOnly 'xml-apis:xml-apis-ext:1.3.04'
 
-    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.0.3'
+    // Compile scope, not runtime only: testUtilities.TestEnvironmentIsolation implements the launcher listeners.
+    testImplementation 'org.junit.platform:junit-platform-launcher:6.0.3'
 
     testImplementation 'org.junit.jupiter:junit-jupiter:6.0.3'
     testImplementation 'org.mockito:mockito-core:5.23.0'
@@ -682,7 +689,6 @@ tasks.register(suiteVersion != null ? 'copySuiteFiles' : 'stageFiles', Copy) {
     }
 
     from projectDir
-    include "campaigns/The Learning Ropes.cpnx.gz"
     include "data/**"
     include "docs/**"
     include "mmconf/**"

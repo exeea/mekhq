@@ -665,7 +665,7 @@ public final class WarehouseTab extends CampaignGuiTab implements ITechWorkPanel
         Campaign campaign = getCampaign();
         techsModel.setData(campaign.getPlayerForce()
                                  .getHumanResources()
-                                 .getTechs(campaign.getPlayerForce().getHangar().getUnits(),
+                                 .getTechs(campaign.getAllUnits(),
                                        campaign.getCampaignOptions(),
                                        campaign.getPlayerForce().isClanForce(),
                                        campaign.getLocalDate(),
@@ -693,10 +693,10 @@ public final class WarehouseTab extends CampaignGuiTab implements ITechWorkPanel
      */
     public void refreshAsTechPool() {
         String astechString = "<html><b>AsTech Pool Minutes:</b> " +
-                                    getCampaign().getPlayerForce().getHumanResources().getAsTechPoolMinutes();
+                                    getCampaign().getPlayerForce().getHumanResources().getAsTechPoolMinutes(getCampaign(), null);
         if (getCampaign().isOvertimeAllowed()) {
             astechString += " [" +
-                                  getCampaign().getPlayerForce().getHumanResources().getAsTechPoolOvertime() +
+                                  getCampaign().getPlayerForce().getHumanResources().getAsTechPoolOvertime(getCampaign(), null) +
                                   " overtime]";
         }
         astechString += " (" + getCampaign().getNumberAsTechs() + " AsTechs)</html>";

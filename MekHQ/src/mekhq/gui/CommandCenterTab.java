@@ -334,10 +334,6 @@ public final class CommandCenterTab extends CampaignGuiTab {
         panInfo.add(lblRatingHead, gridBagConstraints);
         lblRating = new ClickableLabel(evt -> {
             if (getCampaignOptions().get(CampaignOption.USE_CHAOS_REPUTATION)) {
-                if (getCampaignOptions().get(CampaignOption.CAMPAIGN_LEVEL_CHAOS_REPUTATION)) {
-                    // Campaign-level tracking surfaces its breakdown via the rating tooltip, not a report dialog.
-                    return;
-                }
                 new ChaosReputationReportDialog(getCampaignGui().getFrame(), getCampaign()).setVisible(true);
             } else {
                 new ReputationReportDialog(getCampaignGui().getFrame(), getCampaign()).setVisible(true);
@@ -526,6 +522,8 @@ public final class CommandCenterTab extends CampaignGuiTab {
         lblIcon.getAccessibleContext().setAccessibleName("Player Camouflage");
         ImageIcon icon = getAndScaleCampaignIcon();
         lblIcon.setIcon(icon);
+        lblIcon.setHorizontalAlignment(SwingConstants.CENTER);
+        lblIcon.setAlignmentX(Component.CENTER_ALIGNMENT);
         lblIcon.setMaximumSize(new Dimension(Integer.MAX_VALUE, lblIcon.getPreferredSize().height));
 
         RoundedJButton btnGoRogue = new RoundedJButton(resourceMap.getString("btnGoRogue.text"));
@@ -565,6 +563,10 @@ public final class CommandCenterTab extends CampaignGuiTab {
 
         panFaction = new JPanel();
         panFaction.setLayout(new BoxLayout(panFaction, BoxLayout.Y_AXIS));
+
+        btnGoRogue.setAlignmentX(Component.CENTER_ALIGNMENT);
+        btnFacStanding.setAlignmentX(Component.CENTER_ALIGNMENT);
+        btnDiplomacy.setAlignmentX(Component.CENTER_ALIGNMENT);
 
         panFaction.add(lblIcon);
         panFaction.add(Box.createVerticalStrut(5));
@@ -1286,6 +1288,8 @@ public final class CommandCenterTab extends CampaignGuiTab {
 
     @Subscribe
     public void handle(MissionEvent evt) {
+        // a contract's enemy changes where Planetary Acquisition can buy, so the shown odds are worked out again
+        procurementListScheduler.schedule();
         basicInfoScheduler.schedule();
         objectivesScheduler.schedule();
     }
@@ -1323,6 +1327,8 @@ public final class CommandCenterTab extends CampaignGuiTab {
         procurementListScheduler.schedule();
         ImageIcon icon = getAndScaleCampaignIcon();
         lblIcon.setIcon(icon);
+        lblIcon.setMaximumSize(new Dimension(Integer.MAX_VALUE, lblIcon.getPreferredSize().height));
+        panFaction.revalidate();
     }
 
     @Subscribe

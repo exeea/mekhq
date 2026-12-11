@@ -39,10 +39,13 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -53,6 +56,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import megamek.common.compute.Compute;
 import mekhq.campaign.Campaign;
 import mekhq.campaign.campaignOptions.CampaignOption;
 import mekhq.campaign.campaignOptions.CampaignOptions;
@@ -76,6 +80,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 /**
  * Tests supply lines: how each side's supply routes are laid and kept, when a facility is cut off, what being cut off
@@ -86,7 +91,8 @@ import org.junit.jupiter.api.Test;
  */
 class StratConFacilitySupplyTest {
     private static final LocalDate TODAY = LocalDate.of(3050, 3, 1);
-    // A straight road of three hexes leaving the sector at ROAD[0], with a facility hex at its far end.
+    // A straight road of three hexes, with a facility hex at its far end. A side's source of supply stands at ROAD[0]
+    // where a test needs one (see placeSource).
     private static final StratConCoords ORIGIN = new StratConCoords(10, 10);
     private static final int ROAD_DIRECTION = 1;
 
@@ -115,7 +121,6 @@ class StratConFacilitySupplyTest {
             coords = coords.translate(ROAD_DIRECTION);
         }
         roadEnd = coords;
-        track.getRoadExits().add(road[0]);
 
         campaign = mock(Campaign.class, RETURNS_DEEP_STUBS);
         options = mock(CampaignOptions.class);
@@ -133,6 +138,14 @@ class StratConFacilitySupplyTest {
               new LocalModifiersEffect(List.of("MekGarrison.json")));
         track.addFacility(coords, facility);
         return facility;
+    }
+
+    /**
+     * Places a source of a side's supply at the start of the road: a Base of Operations rather than a Supply Depot, so
+     * that a route from the road's far end keeps to the road instead of linking straight to a depot within reach.
+     */
+    private StratConFacility placeSource(ForceAlignment owner) {
+        return place(road[0], owner, FacilityType.BaseOfOperations);
     }
 
     /** Brings the routes up to date and checks supply, as the daily step does. */
@@ -156,7 +169,8 @@ class StratConFacilitySupplyTest {
     @Nested
     class Routes {
         @Test
-        void aFacilityAtTheEndOfARoadLeavingTheSectorIsOnTheSupplyLines() {
+        void aFacilityAtTheEndOfARoadFromASourceIsOnTheSupplyLines() {
+            placeSource(ForceAlignment.Opposing);
             StratConFacility facility = place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
 
             assertTrue(checkSupply().isEmpty());
@@ -165,6 +179,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aRouteKeepsToTheRoad() {
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
 
             checkSupply();
@@ -175,6 +190,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aFacilityOffTheRoadsIsStillJoinedToTheSupplyLines() {
+            placeSource(ForceAlignment.Opposing);
             StratConCoords faraway = new StratConCoords(2, 2);
             StratConFacility facility = place(faraway, ForceAlignment.Opposing, FacilityType.MekBase);
 
@@ -185,6 +201,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aFacilityNoRouteCanReachIsCutOff() {
+            placeSource(ForceAlignment.Opposing);
             StratConCoords island = new StratConCoords(2, 2);
             for (StratConCoords neighbor : StratConHexGeometry.neighbors(track, island)) {
                 track.setTerrainTile(neighbor, "Sea");
@@ -216,6 +233,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aDepotOfTheOtherSideSuppliesNothingOfYours() {
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Player, FacilityType.SupplyDepot);
             StratConCoords nearby = roadEnd.translate(ROAD_DIRECTION + 1).translate(ROAD_DIRECTION + 1);
             place(nearby, ForceAlignment.Opposing, FacilityType.MekBase);
@@ -226,19 +244,51 @@ class StratConFacilitySupplyTest {
         }
 
         @Test
-        void aCommandCenterIsASourceOfItsOwnSupply() {
-            track.getRoadExits().clear();
-            StratConCoords commandCenter = road[0].translate(ROAD_DIRECTION + 3);
-            place(commandCenter, ForceAlignment.Opposing, FacilityType.CommandCenter);
+        void aSupplyDepotIsASourceOfItsOwnSupply() {
+            StratConCoords depot = road[0].translate(ROAD_DIRECTION + 3);
+            place(depot, ForceAlignment.Opposing, FacilityType.SupplyDepot);
             StratConFacility facility = place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
 
             assertTrue(checkSupply().isEmpty());
             assertTrue(facility.isNetworked());
-            assertTrue(track.getEnemySupplyNetwork().isRoot(commandCenter));
+            assertTrue(track.getEnemySupplyNetwork().isRoot(depot));
+        }
+
+        @Test
+        void aSupplyDepotOnAnIslandSuppliesItselfAndTheFacilityNextToIt() {
+            StratConCoords depot = new StratConCoords(2, 2);
+            StratConCoords base = depot.translate(ROAD_DIRECTION);
+            for (StratConCoords island : List.of(depot, base)) {
+                for (StratConCoords neighbor : StratConHexGeometry.neighbors(track, island)) {
+                    if (!neighbor.equals(depot) && !neighbor.equals(base)) {
+                        track.setTerrainTile(neighbor, "Sea");
+                    }
+                }
+            }
+            place(depot, ForceAlignment.Allied, FacilityType.SupplyDepot);
+            place(base, ForceAlignment.Allied, FacilityType.MekBase);
+
+            assertTrue(checkSupply().isEmpty());
+            assertTrue(track.getPlayerSupplyNetwork().isRoot(depot));
+            assertEquals(depot, track.getPlayerSupplyNetwork().nextHex(base));
+        }
+
+        @Test
+        void aSupplyDepotLosesItsSupplyToTheSideThatTakesIt() {
+            StratConFacility depot = place(roadEnd, ForceAlignment.Allied, FacilityType.SupplyDepot);
+            StratConCoords nearby = roadEnd.translate(ROAD_DIRECTION);
+            place(nearby, ForceAlignment.Allied, FacilityType.MekBase);
+            assertTrue(checkSupply().isEmpty());
+
+            depot.setOwner(ForceAlignment.Opposing);
+
+            assertEquals(Set.of(nearby), checkSupply());
+            assertTrue(track.getEnemySupplyNetwork().isRoot(roadEnd));
         }
 
         @Test
         void theEmployersAndThePlayersFacilitiesShareSupplyLines() {
+            placeSource(ForceAlignment.Allied);
             place(roadEnd, ForceAlignment.Allied, FacilityType.MekBase);
             StratConCoords beyond = roadEnd.translate(ROAD_DIRECTION);
             StratConFacility playerFacility = place(beyond, ForceAlignment.Player, FacilityType.TankBase);
@@ -250,17 +300,44 @@ class StratConFacilitySupplyTest {
         }
 
         @Test
-        void aSectorWithoutRoadsKeepsNoRoutesAndCutsNothingOff() {
-            track.getRoads().clear();
+        void aRoadLeavingTheSectorIsNoSourceOfSupply() {
+            track.getRoadExits().add(road[0]);
             StratConFacility facility = place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
-            facility.setNetworked(true);
 
-            assertTrue(checkSupply().isEmpty());
+            assertEquals(Set.of(roadEnd), checkSupply());
+            assertFalse(facility.isNetworked());
+            assertTrue(track.getEnemySupplyNetwork().getRoots().isEmpty());
             assertTrue(track.getEnemySupplyNetwork().getLinks().isEmpty());
         }
 
         @Test
+        void anOldSavesRouteToARoadLeavingTheSectorIsDropped() {
+            track.getRoadExits().add(road[0]);
+            place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
+            StratConSupplyNetwork network = track.getEnemySupplyNetwork();
+            network.replaceRoots(Set.of(road[0]));
+            network.addLink(roadEnd, road[2]);
+            network.addLink(road[2], road[1]);
+            network.addLink(road[1], road[0]);
+
+            assertEquals(Set.of(roadEnd), checkSupply());
+            assertTrue(network.getLinks().isEmpty());
+        }
+
+        @Test
+        void aSectorWithoutRoadsStillHasSupplyLines() {
+            track.getRoads().clear();
+            placeSource(ForceAlignment.Opposing);
+            StratConFacility facility = place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
+
+            assertTrue(checkSupply().isEmpty());
+            assertTrue(facility.isNetworked());
+            assertTrue(track.getEnemySupplyNetwork().isRouted(roadEnd));
+        }
+
+        @Test
         void aFacilityThatTurnsUpLaterIsJoinedWithoutTouchingTheRoads() {
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             checkSupply();
             Set<StratConCoords> roadsBefore = new HashSet<>(track.getRoads());
@@ -275,6 +352,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void anOldSaveWithNoRoutesHasThemLaidOnItsFirstCheck() {
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             assertTrue(track.getEnemySupplyNetwork().getLinks().isEmpty());
 
@@ -285,6 +363,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void rebuildingLaysTheRoutesAfresh() {
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             track.getEnemySupplyNetwork().addLink(new StratConCoords(1, 1), new StratConCoords(1, 2));
 
@@ -299,6 +378,7 @@ class StratConFacilitySupplyTest {
     class Blocking {
         @Test
         void aCutAnywhereOnTheRouteCutsOffEverythingBeyondIt() {
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             StratConCoords beyond = roadEnd.translate(ROAD_DIRECTION);
             place(beyond, ForceAlignment.Opposing, FacilityType.TankBase);
@@ -311,6 +391,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void noRouteIsLaidAroundACut() {
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             checkSupply();
 
@@ -322,6 +403,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aRoadCutDoesNotBlockThePlayersSide() {
+            placeSource(ForceAlignment.Allied);
             place(roadEnd, ForceAlignment.Allied, FacilityType.MekBase);
             checkSupply();
 
@@ -332,6 +414,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aRouteGoesAroundAFacilityTheOtherSideTakesOnIt() {
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             checkSupply();
 
@@ -344,6 +427,7 @@ class StratConFacilitySupplyTest {
         @Test
         void aFacilityTheOtherSideTakesWithNoWayAroundCutsOffEverythingBeyondIt() {
             floodAllButTheRoad();
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             checkSupply();
 
@@ -354,6 +438,8 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aFacilityThatChangesSidesLeavesItsOldSidesRoutesForItsNewSidesOnes() {
+            placeSource(ForceAlignment.Opposing);
+            place(new StratConCoords(3, 15), ForceAlignment.Allied, FacilityType.BaseOfOperations);
             StratConFacility facility = place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             checkSupply();
 
@@ -371,6 +457,7 @@ class StratConFacilitySupplyTest {
     class Effects {
         @Test
         void aCutOffFacilityDecaysAtTheStartOfTheMonth() {
+            placeSource(ForceAlignment.Opposing);
             StratConFacility facility = place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             StratConFacilitySupply.processSupply(track, campaign, false);
             track.getRoadCuts().add(new StratConRoadCut(road[1], TODAY.plusDays(5)));
@@ -383,6 +470,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aRoadCutEndsOnItsDay() {
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             track.getRoadCuts().add(new StratConRoadCut(road[1], TODAY));
 
@@ -411,7 +499,6 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aCutOffEnemyFacilityGetsNoUpkeep() {
-            when(options.get(CampaignOption.ENEMY_FACILITY_ACTIVITY)).thenReturn(1.0);
             when(options.get(CampaignOption.USE_FACILITY_OPERATIONS)).thenReturn(true);
             StratConFacility facility = place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             facility.setGarrison(0);
@@ -444,6 +531,7 @@ class StratConFacilitySupplyTest {
             contract = mock(AbstractContract.class);
             when(contract.getStratConCampaignState()).thenReturn(campaignState);
 
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             checkSupply();
             track.getRevealedCoords().add(road[1]);
@@ -525,6 +613,7 @@ class StratConFacilitySupplyTest {
     class Interdictions {
         @Test
         void anInterdictionCutsOffThePlayersFacilitiesBeyondIt() {
+            placeSource(ForceAlignment.Allied);
             place(roadEnd, ForceAlignment.Allied, FacilityType.MekBase);
             StratConCoords beyond = roadEnd.translate(ROAD_DIRECTION);
             place(beyond, ForceAlignment.Player, FacilityType.TankBase);
@@ -537,6 +626,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void noRouteIsLaidAroundAnInterdiction() {
+            placeSource(ForceAlignment.Allied);
             place(roadEnd, ForceAlignment.Allied, FacilityType.MekBase);
             checkSupply();
 
@@ -548,6 +638,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void anInterdictionDoesNotBlockTheEnemy() {
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             checkSupply();
 
@@ -558,6 +649,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void onceTheInterdictionIsGoneTheRouteIsOpenAgain() {
+            placeSource(ForceAlignment.Allied);
             place(roadEnd, ForceAlignment.Allied, FacilityType.MekBase);
             checkSupply();
             StratConPointOfInterest interdiction = new StratConPointOfInterest(
@@ -572,6 +664,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void anInterdictionCanSitOnlyOnThePlayersRoutesAwayFromFacilitiesAndFormations() {
+            placeSource(ForceAlignment.Allied);
             place(roadEnd, ForceAlignment.Allied, FacilityType.MekBase);
             checkSupply();
             track.assignForce(1, road[2], TODAY, false);
@@ -579,11 +672,13 @@ class StratConFacilitySupplyTest {
             List<StratConCoords> candidates = StratConFacilitySupply.getInterdictionCandidates(track,
                   interdictionDefinition());
 
-            assertEquals(Set.of(road[0], road[1]), new HashSet<>(candidates));
+            // road[0] holds the source and roadEnd the base, and a formation stands on road[2].
+            assertEquals(Set.of(road[1]), new HashSet<>(candidates));
         }
 
         @Test
         void theEnemysOwnRoutesAreNoPlaceForAnInterdiction() {
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             checkSupply();
 
@@ -592,16 +687,12 @@ class StratConFacilitySupplyTest {
     }
 
     @Nested
-    class InterdictionSchedule {
+    class InterdictionsAsFacilityAttacks {
         private StratConCampaignState campaignState;
         private AbstractContract contract;
 
         @BeforeEach
-        void setUpSchedule() {
-            when(options.get(CampaignOption.ENEMY_FACILITY_ACTIVITY)).thenReturn(1.0);
-            when(options.get(CampaignOption.USE_FACILITY_OPERATIONS)).thenReturn(true);
-            when(options.get(CampaignOption.USE_CHAOS_SCALE_SUPPORT_POINT_CONVERSION)).thenReturn(false);
-
+        void setUpAttacks() {
             campaignState = new StratConCampaignState();
             campaignState.addTrack(track);
             contract = mock(AbstractContract.class);
@@ -613,6 +704,7 @@ class StratConFacilitySupplyTest {
 
             StratConPointOfInterestDefinitions.registerDefinition(interdictionDefinition());
 
+            placeSource(ForceAlignment.Allied);
             place(roadEnd, ForceAlignment.Allied, FacilityType.MekBase);
             checkSupply();
         }
@@ -623,59 +715,30 @@ class StratConFacilitySupplyTest {
         }
 
         @Test
-        void oneDueTodaySitsAcrossAPlayerSupplyRoute() {
-            campaignState.setSupplyInterdictionsScheduledUntil(TODAY.plusDays(10));
-            campaignState.getSupplyInterdictionDates().add(TODAY);
-
-            StratConFacilitySupply.processSupplyInterdictions(campaign, contract, campaignState);
+        void oneSitsAcrossAPlayerSupplyRoute() {
+            StratConPointOfInterest interdiction = StratConFacilitySupply.placeSupplyInterdiction(campaignState, TODAY);
 
             assertEquals(1, countInterdictions());
-            StratConPointOfInterest interdiction = track.getPointsOfInterest().getFirst();
             assertTrue(track.getPlayerSupplyNetwork().contains(interdiction.getCoords()));
-            assertTrue(campaignState.getSupplyInterdictionDates().isEmpty());
         }
 
         @Test
-        void theyComeAsOftenAsEngineers() {
-            StratConFacilitySupply.processSupplyInterdictions(campaign, contract, campaignState);
+        void aFacilityAttackCanBeASupplyInterdiction() {
+            // The lowest roll picks the first of the possible attacks: an interdiction, since there is a route
+            try (MockedStatic<Compute> dice = mockStatic(Compute.class, CALLS_REAL_METHODS)) {
+                dice.when(() -> Compute.randomInt(anyInt())).thenReturn(0);
 
-            int expected = StratConEnemyFacilityActivity.getMonthlyEngineerCount(6, false, 1.0);
-            assertEquals(expected, campaignState.getSupplyInterdictionDates().size() + countInterdictions());
-            assertEquals(TODAY.plusMonths(1), campaignState.getSupplyInterdictionsScheduledUntil());
+                assertEquals(StratConFacilityAttacks.FacilityAttackType.SUPPLY_INTERDICTION,
+                      StratConFacilityAttacks.launchFacilityAttack(campaign, contract, campaignState));
+            }
+
+            assertEquals(1, countInterdictions());
         }
 
         @Test
-        void noneAreSentWhileSupplyLinesAreOff() {
-            when(options.get(CampaignOption.USE_SUPPLY_LINES)).thenReturn(false);
-            campaignState.getSupplyInterdictionDates().add(TODAY);
-
-            StratConFacilitySupply.processSupplyInterdictions(campaign, contract, campaignState);
-
-            assertEquals(0, countInterdictions());
-            assertTrue(campaignState.getSupplyInterdictionDates().isEmpty());
-        }
-
-        @Test
-        void noneAreSentByAnIdleEnemy() {
-            when(options.get(CampaignOption.ENEMY_FACILITY_ACTIVITY)).thenReturn(0.0);
-            campaignState.getSupplyInterdictionDates().add(TODAY);
-
-            StratConFacilitySupply.processSupplyInterdictions(campaign, contract, campaignState);
-
-            assertEquals(0, countInterdictions());
-            assertTrue(campaignState.getSupplyInterdictionDates().isEmpty());
-        }
-
-        @Test
-        void noneArePlacedByARoutedEnemy() {
-            when(contract.getMoraleLevel()).thenReturn(ContractMoraleLevel.ROUTED);
-            campaignState.setSupplyInterdictionsScheduledUntil(TODAY.plusDays(10));
-            campaignState.getSupplyInterdictionDates().add(TODAY);
-
-            StratConFacilitySupply.processSupplyInterdictions(campaign, contract, campaignState);
-
-            assertEquals(0, countInterdictions());
-            assertTrue(campaignState.getSupplyInterdictionDates().isEmpty());
+        void noRouteMeansNoInterdictionToPick() {
+            assertFalse(StratConFacilityAttacks.getPossibleAttackTypes(false)
+                              .contains(StratConFacilityAttacks.FacilityAttackType.SUPPLY_INTERDICTION));
         }
     }
 
@@ -688,14 +751,10 @@ class StratConFacilitySupplyTest {
 
     @Nested
     class NoSupplySource {
-        @BeforeEach
-        void holdTheOnlyRoadOut() {
-            // The enemy holds the hex where the only road leaves the sector, so it is no source for the player's side.
-            place(road[0], ForceAlignment.Opposing, FacilityType.MekBase);
-        }
-
         @Test
         void aPlayerSideWithNoSourceIsCutOffAndWarnedOnce() {
+            // A road leaving the sector is no source of supply.
+            track.getRoadExits().add(road[0]);
             place(roadEnd, ForceAlignment.Allied, FacilityType.TankBase);
 
             StratConFacilitySupply.processSupply(track, campaign, false);
@@ -711,13 +770,13 @@ class StratConFacilitySupplyTest {
             place(roadEnd, ForceAlignment.Allied, FacilityType.TankBase);
             StratConFacilitySupply.processSupply(track, campaign, false);
 
-            StratConCoords commandCenter = new StratConCoords(3, 15);
-            place(commandCenter, ForceAlignment.Allied, FacilityType.CommandCenter);
+            StratConCoords depot = new StratConCoords(3, 15);
+            place(depot, ForceAlignment.Allied, FacilityType.SupplyDepot);
             StratConFacilitySupply.processSupply(track, campaign, false);
             assertFalse(track.isPlayerSupplyUnsourced());
             assertFalse(StratConFacilitySupply.isCutOff(track, roadEnd));
 
-            track.removeFacility(commandCenter);
+            track.removeFacility(depot);
             StratConFacilitySupply.processSupply(track, campaign, false);
 
             verify(campaign, times(2)).addReport(any(), eq(unsourcedReport()));
@@ -743,7 +802,8 @@ class StratConFacilitySupplyTest {
     }
 
     @Test
-    void noWarningWhileARoadOutIsOpenToThePlayersSide() {
+    void noWarningWhileThePlayersSideHoldsASource() {
+        placeSource(ForceAlignment.Allied);
         place(roadEnd, ForceAlignment.Allied, FacilityType.TankBase);
 
         StratConFacilitySupply.processSupply(track, campaign, false);
@@ -765,6 +825,8 @@ class StratConFacilitySupplyTest {
     class AwkwardCases {
         @Test
         void aCutOffFacilityThatChangesSidesIsNotReportedAsBackOnItsSupplyLines() {
+            placeSource(ForceAlignment.Opposing);
+            place(new StratConCoords(3, 15), ForceAlignment.Allied, FacilityType.BaseOfOperations);
             StratConFacility facility = place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             facility.setIntel(StratConFacility.FacilityIntel.LOCATED);
             StratConFacilitySupply.processSupply(track, campaign, false);
@@ -782,6 +844,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aFacilityGenuinelyReconnectedIsReported() {
+            placeSource(ForceAlignment.Opposing);
             StratConFacility facility = place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             facility.setIntel(StratConFacility.FacilityIntel.LOCATED);
             StratConFacilitySupply.processSupply(track, campaign, false);
@@ -811,6 +874,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void starvingNeverDestroysAFacility() {
+            placeSource(ForceAlignment.Opposing);
             StratConFacility facility = place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             facility.setCondition(FacilityCondition.CRIPPLED);
             track.getRoadCuts().add(new StratConRoadCut(road[1], TODAY.plusDays(5)));
@@ -824,6 +888,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void onlyCutOffFacilitiesStarve() {
+            placeSource(ForceAlignment.Opposing);
             StratConFacility supplied = place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
 
             StratConFacilitySupply.processSupply(track, campaign, true);
@@ -835,22 +900,22 @@ class StratConFacilitySupplyTest {
     @Nested
     class SupplyStatusTests {
         @Test
-        void anEnemyCommandCenterIsASupplySource() {
-            place(roadEnd, ForceAlignment.Opposing, FacilityType.CommandCenter);
+        void anEnemySupplyDepotIsASupplySource() {
+            place(roadEnd, ForceAlignment.Opposing, FacilityType.SupplyDepot);
 
             assertTrue(StratConFacilitySupply.isSupplySource(track, roadEnd));
         }
 
         @Test
-        void aPlayerSupplyDepotIsNotASupplySource() {
-            place(roadEnd, ForceAlignment.Player, FacilityType.SupplyDepot);
+        void aPlayerCommandCenterIsNotASupplySource() {
+            place(roadEnd, ForceAlignment.Player, FacilityType.CommandCenter);
 
             assertFalse(StratConFacilitySupply.isSupplySource(track, roadEnd));
         }
 
         @Test
         void aNeutralFacilityIsNotASupplySourceEvenIfItsTypeWouldBe() {
-            place(roadEnd, ForceAlignment.Third, FacilityType.CommandCenter);
+            place(roadEnd, ForceAlignment.Third, FacilityType.SupplyDepot);
 
             assertFalse(StratConFacilitySupply.isSupplySource(track, roadEnd));
         }
@@ -862,7 +927,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aSupplySourceShowsAsSourceRatherThanConnected() {
-            place(roadEnd, ForceAlignment.Opposing, FacilityType.CommandCenter);
+            place(roadEnd, ForceAlignment.Opposing, FacilityType.SupplyDepot);
             checkSupply();
 
             assertEquals(StratConFacilitySupply.SupplyStatus.SOURCE,
@@ -871,6 +936,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aFacilityOnTheSupplyLinesShowsAsConnected() {
+            placeSource(ForceAlignment.Opposing);
             place(roadEnd, ForceAlignment.Opposing, FacilityType.MekBase);
             checkSupply();
 
@@ -880,7 +946,7 @@ class StratConFacilitySupplyTest {
 
         @Test
         void aCutOffSourceShowsAsCut() {
-            place(roadEnd, ForceAlignment.Opposing, FacilityType.CommandCenter);
+            place(roadEnd, ForceAlignment.Opposing, FacilityType.SupplyDepot);
             track.getCutOffFacilities().add(roadEnd);
 
             assertEquals(StratConFacilitySupply.SupplyStatus.CUT,
@@ -888,11 +954,12 @@ class StratConFacilitySupplyTest {
         }
 
         @Test
-        void aSectorWithoutRoadsShowsNoSupplyStatus() {
+        void aSectorWithoutRoadsStillShowsSupplyStatus() {
             track.getRoads().clear();
-            place(roadEnd, ForceAlignment.Opposing, FacilityType.CommandCenter);
+            place(roadEnd, ForceAlignment.Opposing, FacilityType.SupplyDepot);
+            checkSupply();
 
-            assertEquals(StratConFacilitySupply.SupplyStatus.NONE,
+            assertEquals(StratConFacilitySupply.SupplyStatus.SOURCE,
                   StratConFacilitySupply.getSupplyStatus(track, roadEnd));
         }
     }

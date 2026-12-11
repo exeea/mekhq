@@ -54,6 +54,7 @@ import mekhq.campaign.Campaign;
 import mekhq.campaign.campaignOptions.CampaignOption;
 import mekhq.campaign.campaignOptions.CampaignOptions;
 import mekhq.campaign.events.persons.PersonMedicalAssignmentEvent;
+import mekhq.campaign.location.LocationUtils;
 import mekhq.campaign.log.MedicalLogger;
 import mekhq.campaign.personnel.Person;
 import mekhq.campaign.personnel.education.Academy;
@@ -245,7 +246,9 @@ public class MedicalController {
     }
 
     private Person verifyTheatreAvailability(Person patient, Person doctor) {
-        if (campaign.getCampaignOptions().get(CampaignOption.USE_MASH_THEATRES)) {
+        // A patient away from the main force is not in its field hospitals, so their capacity does not apply
+        if (campaign.getCampaignOptions().get(CampaignOption.USE_MASH_THEATRES)
+                  && LocationUtils.isWithMainForce(patient, campaign)) {
             if (!campaign.getPlayerForce().getMashTheatresWithinCapacity(campaign)) {
                 doctor = null;
                 patient.setDoctorId(null, campaign.getCampaignOptions().get(CampaignOption.NATURAL_HEALING_WAITING_PERIOD));
@@ -332,8 +335,8 @@ public class MedicalController {
     public List<TargetRollModifier> getAdditionalHealingModifiers(Person patient) {
         List<TargetRollModifier> modifiers = new ArrayList<>();
 
-        // understaffed mods
-        int helpModifier = campaign.getShorthandedMod(campaign.getMedicsPerDoctor(), true);
+        // understaffed mods: only the medics where the patient is treated can help
+        int helpModifier = campaign.getShorthandedMod(campaign.getMedicsPerDoctor(patient), true);
 
         if (helpModifier > 0) {
             modifiers.add(new TargetRollModifier(helpModifier, getFormattedTextAt(RESOURCE_BUNDLE,
@@ -383,6 +386,13 @@ public class MedicalController {
 
         if (!doctor.isDoctor()) {
             campaign.addReport(MEDICAL, getFormattedTextAt(RESOURCE_BUNDLE, "MedicalController.report.notADoctor",
+                  doctor.getHyperlinkedFullTitle(), patient.getHyperlinkedFullTitle()));
+            unassignDoctor(patient, doctor);
+            return false;
+        }
+
+        if (!LocationUtils.areSameEffectiveLocation(doctor, patient)) {
+            campaign.addReport(MEDICAL, getFormattedTextAt(RESOURCE_BUNDLE, "MedicalController.report.doctorElsewhere",
                   doctor.getHyperlinkedFullTitle(), patient.getHyperlinkedFullTitle()));
             unassignDoctor(patient, doctor);
             return false;

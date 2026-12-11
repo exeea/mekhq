@@ -75,6 +75,7 @@ import mekhq.campaign.events.MedicPoolChangedEvent;
 import mekhq.campaign.events.persons.PersonEvent;
 import mekhq.campaign.events.persons.PersonMedicalAssignmentEvent;
 import mekhq.campaign.events.scenarios.ScenarioResolvedEvent;
+import mekhq.campaign.location.LocationUtils;
 import mekhq.campaign.personnel.Person;
 import mekhq.campaign.personnel.medical.advancedMedicalAlternate.Inoculations;
 import mekhq.gui.baseComponents.roundedComponents.RoundedJButton;
@@ -476,7 +477,9 @@ public final class InfirmaryTab extends CampaignGuiTab {
         boolean isWithinTheatreCapacity = !useMASHTheatres;
         if (useMASHTheatres) {
             mekhq.campaign.Campaign campaign = getCampaign();
-            isWithinTheatreCapacity = campaign.getPlayerForce().getMashTheatresWithinCapacity(campaign);
+            // A doctor away from the main force treats patients outside its field hospitals
+            isWithinTheatreCapacity = !LocationUtils.isWithMainForce(doctor, campaign)
+                                            || campaign.getPlayerForce().getMashTheatresWithinCapacity(campaign);
         }
 
         return isWithinDoctorCapacity && isWithinTheatreCapacity;
@@ -505,7 +508,8 @@ public final class InfirmaryTab extends CampaignGuiTab {
                 Person patient = unassignedPatientModel.getElementAt(i);
 
                 if (null != patient && patient.needsFixing() && canAssignToDoctor
-                          && !patient.getId().equals(doctor.getId())) {
+                          && !patient.getId().equals(doctor.getId())
+                          && LocationUtils.areSameEffectiveLocation(doctor, patient)) {
                     patient.setDoctorId(doctor.getId(), healingWaitingPeriod);
                     MekHQ.triggerEvent(new PersonMedicalAssignmentEvent(doctor, patient));
                     break;
@@ -516,7 +520,8 @@ public final class InfirmaryTab extends CampaignGuiTab {
                 boolean canAssignToDoctor = canAssignToDoctor(doctor);
 
                 if (null != patient && patient.needsFixing() && canAssignToDoctor
-                          && !patient.getId().equals(doctor.getId())) {
+                          && !patient.getId().equals(doctor.getId())
+                          && LocationUtils.areSameEffectiveLocation(doctor, patient)) {
                     patient.setDoctorId(doctor.getId(), healingWaitingPeriod);
                     MekHQ.triggerEvent(new PersonMedicalAssignmentEvent(doctor, patient));
                 }
@@ -576,7 +581,10 @@ public final class InfirmaryTab extends CampaignGuiTab {
             }
 
             if (patient.getDoctorId() == null) {
-                unassigned.add(patient);
+                // A doctor can only treat patients at their own place, so only those are offered
+                if ((doctor == null) || LocationUtils.areSameEffectiveLocation(doctor, patient)) {
+                    unassigned.add(patient);
+                }
             } else if ((doctor != null) && patient.getDoctorId().equals(doctor.getId())) {
                 assigned.add(patient);
             }

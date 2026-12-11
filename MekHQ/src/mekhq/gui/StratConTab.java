@@ -60,6 +60,7 @@ import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
 import javax.swing.JViewport;
 import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
 
 import jakarta.annotation.Nonnull;
 import megamek.client.ui.design.swing.TokenOptionPane;
@@ -135,6 +136,7 @@ public class StratConTab extends CampaignGuiTab {
     private StratConTrackState currentSectorTrack;
 
     private boolean adjustingSelectors = false;
+    private boolean isDeploymentRefreshPending = false;
 
     //region Constructors
 
@@ -488,19 +490,14 @@ public class StratConTab extends CampaignGuiTab {
     }
 
     /**
-     * Shows a simple integer input dialog seeded with the current value.
+     * Asks the GM for a whole number, seeded with the current value.
      *
      * @param promptKey    the resource key for the prompt message
      * @param currentValue the value to seed the input with
      *
-     * @return the entered integer, or {@code null} if cancelled or not a valid integer
-     */
-    /**
-     * Asks the GM for a whole number, seeded with the current value.
-     *
-     * @return the number entered, or {@code null} if the GM cancelled. Unparseable input is reported rather than
-     *       silently discarded - typing a stray letter used to close the dialog and change nothing, with no way to tell
-     *       that from a deliberate cancel.
+     * @return the number entered, or {@code null} if the GM cancelled or the input is not a whole number. Unparseable
+     *       input is reported rather than silently discarded - typing a stray letter used to close the dialog and
+     *       change nothing, with no way to tell that from a deliberate cancel.
      */
     private Integer promptForInt(String promptKey, int currentValue) {
         String input = TokenOptionPane.showInputDialog(this, getTextAt(RESOURCE_BUNDLE, promptKey),
@@ -830,9 +827,9 @@ public class StratConTab extends CampaignGuiTab {
      *
      * <p>This is the number a deploying force actually rolls against, so it is taken from
      * {@link StratConRulesManager#calculateScenarioOdds} rather than read off the track: the track carries the base
-     * odds and the facility adjustment, but the enemy's morale shifts the real figure by anywhere from -10 to +50, and
-     * a routed enemy mounts no attacks at all. Showing the track's own numbers understated a dominant enemy badly and
-     * promised a threat that a routed one could not deliver.</p>
+     * odds and the facility adjustment, but the enemy's morale shifts the real figure by anywhere from -15 to +50, and
+     * a garrison-type contract between raids sees no attacks at all. Showing the track's own numbers
+     * understated a dominant enemy badly and promised a threat that a peaceful contract could not deliver.</p>
      *
      * @param track the currently selected sector's track, or {@code null}
      */
@@ -1332,7 +1329,17 @@ public class StratConTab extends CampaignGuiTab {
 
     @Subscribe
     public void handle(StratConDeploymentEvent ev) {
-        updateCampaignState();
+        // The event is fired part-way through a deployment, before the points of interest on the hex react to it (a
+        // Nav Point clearing itself, say) or the deployment escalates the contract. Refreshing now would show the
+        // state from before those, so wait until the deployment has finished.
+        if (isDeploymentRefreshPending) {
+            return;
+        }
+        isDeploymentRefreshPending = true;
+        SwingUtilities.invokeLater(() -> {
+            isDeploymentRefreshPending = false;
+            updateCampaignState();
+        });
     }
 
     /**

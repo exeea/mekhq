@@ -38,16 +38,12 @@ import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
 import java.io.File;
+import java.util.List;
 import java.util.ResourceBundle;
-import javax.swing.BoxLayout;
-import javax.swing.JButton;
-import javax.swing.JLabel;
-import javax.swing.JOptionPane;
-import javax.swing.JPanel;
-import javax.swing.JSplitPane;
-import javax.swing.JTabbedPane;
-import javax.swing.SwingUtilities;
+import javax.swing.*;
+import javax.swing.filechooser.FileNameExtensionFilter;
 
+import jakarta.annotation.Nullable;
 import megamek.client.ui.design.swing.TokenOptionPane;
 import megamek.common.MPCalculationSetting;
 import megamek.common.battleArmor.BattleArmor;
@@ -58,6 +54,7 @@ import megamek.common.loaders.EntityLoadingException;
 import megamek.common.loaders.MekFileParser;
 import megamek.common.loaders.MekSummary;
 import megamek.common.loaders.MekSummaryCache;
+import megamek.common.preference.PreferenceManager;
 import megamek.common.ui.FastJScrollPane;
 import megamek.common.units.Aero;
 import megamek.common.units.ConvInfantry;
@@ -79,6 +76,7 @@ import megameklab.ui.battleArmor.BAStructureTab;
 import megameklab.ui.combatVehicle.CVBuildTab;
 import megameklab.ui.combatVehicle.CVEquipmentTab;
 import megameklab.ui.combatVehicle.CVStructureTab;
+import megameklab.ui.dialog.MMLFileChooser;
 import megameklab.ui.fighterAero.ASBuildTab;
 import megameklab.ui.fighterAero.ASEquipmentTab;
 import megameklab.ui.fighterAero.ASStructureTab;
@@ -105,16 +103,22 @@ import megameklab.ui.util.RefreshListener;
 import megameklab.util.CConfig;
 import megameklab.util.HeatGenerationEstimate;
 import megameklab.util.UnitUtil;
+import mekhq.campaign.Campaign;
 import mekhq.campaign.events.OptionsChangedEvent;
 import mekhq.campaign.parts.Refit;
+import mekhq.campaign.parts.RefitDesignFolder;
+import mekhq.campaign.personnel.Person;
 import mekhq.campaign.unit.Unit;
 import mekhq.campaign.work.WorkTimeEstimate;
+import mekhq.gui.baseComponents.immersiveDialogs.ImmersiveDialogSimple;
 import mekhq.gui.enums.MHQTabType;
 import mekhq.gui.utilities.SectionBorders;
 import mekhq.utilities.ReportingUtilities;
 
 public class MekLabTab extends CampaignGuiTab {
     private static final MMLogger LOGGER = MMLogger.create(MekLabTab.class);
+    /** The button in the unusable design folder dialog that reopens the save dialog */
+    private static final int DESIGN_FOLDER_CHOOSE_AGAIN = 1;
     protected final ResourceBundle resources = ResourceBundle.getBundle("mekhq.resources.MekLabTab");
 
     CampaignGUI campaignGUI;
@@ -151,16 +155,135 @@ public class MekLabTab extends CampaignGuiTab {
     private JLabel lblTons;
 
     private JPanel shoppingPanel;
-    private final MegaMekLabFileSaver fileSaver;
 
     // region Constructors
     public MekLabTab(CampaignGUI gui, String name) {
         super(gui, name);
         this.campaignGUI = gui;
-        this.fileSaver = new MegaMekLabFileSaver(LOGGER, resources.getString("dialog.saveAs.title"));
         this.repaint();
     }
     // endregion Constructors
+
+    /**
+     * Creates the file saver used by "Save For Later". If the player has set a user directory (where custom units are
+     * loaded from), the save dialog opens there instead of the working directory, so units are not accidentally saved
+     * to the wrong location. A fresh saver is needed because its file chooser reads the starting directory only when
+     * it is constructed.
+     *
+     * @return a file saver whose save dialog starts in the user directory when one is set
+     */
+    private MegaMekLabFileSaver createFileSaver() {
+        startSaveDialogsInUserDirectory();
+        return new MegaMekLabFileSaver(LOGGER, resources.getString("dialog.saveAs.title"));
+    }
+
+    /**
+     * Makes the next save dialog open in the player's user directory, when one is set.
+     */
+    private static void startSaveDialogsInUserDirectory() {
+        String userDirectory = PreferenceManager.getClientPreferences().getUserDir();
+        if ((userDirectory != null) && !userDirectory.isBlank() && new File(userDirectory).isDirectory()) {
+            CConfig.setParam(CConfig.FILE_LAST_DIRECTORY, userDirectory);
+        }
+    }
+
+    /**
+     * Asks the player where to save the design a refit from the lab creates, with the same save dialog "Save For Later"
+     * uses. The player is asked before an existing file is replaced.
+     *
+     * @param entity the new design
+     *
+     * @return the file to save the design to, or {@code null} if the player cancelled or declined to replace a file
+     */
+    public @Nullable File chooseDesignFile(Entity entity) {
+        startSaveDialogsInUserDirectory();
+        File chosen = askForDesignFile(entity);
+        // The refit looks the design up in the unit list, so a folder the list never reads cannot be used (#11303)
+        while ((chosen != null) && !MekSummaryCache.isInUnitListFolder(chosen)) {
+            LOGGER.info("[RefitDesignFolder] {} is not in a folder the unit list reads; asking for another folder",
+                  chosen);
+            if (!isChoosingAnotherFolder(RefitDesignFolder.describeRefitRefused(chosen))) {
+                return null;
+            }
+            chosen = askForDesignFile(entity);
+        }
+        if (chosen == null) {
+            return null;
+        }
+        if (chosen.exists()) {
+            int response = TokenOptionPane.showConfirmDialog(getFrame(),
+                  String.format(resources.getString("dialog.overwrite.text"), chosen.getName()),
+                  resources.getString("dialog.overwrite.title"), JOptionPane.YES_NO_OPTION,
+                  JOptionPane.WARNING_MESSAGE);
+            if (response != JOptionPane.YES_OPTION) {
+                return null;
+            }
+        }
+        return chosen;
+    }
+
+    /**
+     * Shows the save dialog once.
+     *
+     * @return the chosen file with the extension the design needs, or {@code null} if the player cancelled
+     */
+    private @Nullable File askForDesignFile(Entity entity) {
+        String extension = (entity instanceof Mek) ? "mtf" : "blk";
+        MMLFileChooser chooser = new MMLFileChooser();
+        chooser.setDialogTitle(resources.getString("dialog.saveAs.title"));
+        chooser.setFileFilter(new FileNameExtensionFilter(extension.toUpperCase() + " files", extension));
+        chooser.setSelectedFile(new File(MegaMekLabFileSaver.createUnitFilename(entity)));
+        if ((chooser.showSaveDialog(getFrame()) != JFileChooser.APPROVE_OPTION)
+              || (chooser.getSelectedFile() == null)) {
+            return null;
+        }
+
+        File chosen = chooser.getSelectedFile();
+        if (!chosen.getName().toLowerCase().endsWith('.' + extension)) {
+            chosen = new File(chosen.getParentFile(), chosen.getName() + '.' + extension);
+        }
+        return chosen;
+    }
+
+    /**
+     * Tells the player why the chosen folder cannot be used and asks whether to choose another.
+     *
+     * @param reason why the folder cannot be used, and where the design can go instead
+     *
+     * @return {@code true} if the player wants to choose another folder, {@code false} if they cancelled
+     */
+    private boolean isChoosingAnotherFolder(String reason) {
+        // Cancel stays first, so closing with X cancels, but choosing again has focus
+        List<String> buttons = List.of(resources.getString("dialog.designFolder.cancel"),
+              resources.getString("dialog.designFolder.chooseAgain"));
+        ImmersiveDialogSimple dialog = new ImmersiveDialogSimple(campaignGUI.getCampaign(), getLogisticsSpeaker(),
+              null, reason, buttons, null, null, false, DESIGN_FOLDER_CHOOSE_AGAIN);
+        return dialog.getDialogChoice() == DESIGN_FOLDER_CHOOSE_AGAIN;
+    }
+
+    /**
+     * Warns the player that a design saved with "Save For Later" went to a folder the unit list does not read, so it
+     * will not be offered for refits. The file is kept: the player may want a copy there.
+     *
+     * @param savedFile where the design was saved, or {@code null} if it was not saved
+     */
+    private void warnIfSavedOutsideUnitFolders(@Nullable String savedFile) {
+        if ((savedFile == null) || MekSummaryCache.isInUnitListFolder(new File(savedFile))) {
+            return;
+        }
+        LOGGER.info("[RefitDesignFolder] Saved for later to {}, a folder the unit list does not read", savedFile);
+        new ImmersiveDialogSimple(campaignGUI.getCampaign(), getLogisticsSpeaker(), null,
+              RefitDesignFolder.describeSavedOutsideUnitFolders(new File(savedFile)),
+              List.of(resources.getString("dialog.designFolder.understood")), null, null, false);
+    }
+
+    private @Nullable Person getLogisticsSpeaker() {
+        Campaign campaign = campaignGUI.getCampaign();
+        return campaign.getPlayerForce()
+                     .getHumanResources()
+                     .getSeniorAdminPerson(campaign.getCampaignOptions(), campaign.getPlayerForce().isClanForce(),
+                           campaign.getLocalDate());
+    }
 
     @Override
     public void initTab() {
@@ -177,9 +300,10 @@ public class MekLabTab extends CampaignGuiTab {
             Entity entity = labPanel.getEntity();
             UnitUtil.compactCriticalSlots(entity);
             labPanel.refreshAll(); // The crits may have moved
-            fileSaver.saveUnitAs(this.getFrame(), entity);
+            String savedFile = createFileSaver().saveUnitAs(this.getFrame(), entity);
             // Refresh unit cache so newly-saved file is available for refits.
             MekSummaryCache.refreshUnitData(false);
+            warnIfSavedOutsideUnitFolders(savedFile);
         });
 
         JButton btnClear = new JButton("Clear Changes");

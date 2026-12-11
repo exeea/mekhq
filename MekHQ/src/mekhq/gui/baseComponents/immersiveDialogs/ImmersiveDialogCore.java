@@ -82,7 +82,6 @@ import mekhq.campaign.utilities.glossary.GlossaryEntry;
 import mekhq.gui.CampaignGUI;
 import mekhq.gui.baseComponents.JScrollablePanel;
 import mekhq.gui.dialog.glossary.GlossaryConsole;
-import mekhq.gui.dialog.glossary.GuideViewer;
 import mekhq.gui.model.view.Transmission;
 import mekhq.gui.utilities.WrapLayout;
 
@@ -397,7 +396,7 @@ public class ImmersiveDialogCore extends JDialog {
             // Add pnlRightSpeaker to mainPanel
             constraints.gridx = gridx;
             constraints.gridy = 0;
-            constraints.weightx = 0;
+            constraints.weightx = getRightSpeakerWeightX();
             constraints.weighty = 1;
             mainPanel.add(pnlRightSpeaker, constraints);
         }
@@ -832,7 +831,7 @@ public class ImmersiveDialogCore extends JDialog {
                 return;
             }
 
-            GuideViewer.showGuide(parent, documentationEntry);
+            GlossaryConsole.showDocument(parent, documentationEntry);
         } else if (commandKey.equalsIgnoreCase(PERSON_COMMAND_STRING)) {
             final UUID id = UUID.fromString(reference.split(":")[1]);
             campaignGUI.focusOnPerson(id);
@@ -1269,6 +1268,21 @@ public class ImmersiveDialogCore extends JDialog {
      */
     protected JPanel buildRightSpeakerPanel(@Nullable Person speaker, Campaign campaign) {
         return buildLeftSpeakerPanel(speaker, campaign);
+    }
+
+    /**
+     * The share of any extra width the right speaker column takes when the dialog is widened, relative to the message
+     * column's share of 1.
+     *
+     * <p>The default speaker column has a fixed width, so it takes none. Override this when
+     * {@link #buildRightSpeakerPanel(Person, Campaign)} builds content that benefits from more room.</p>
+     *
+     * <p>This is called from the constructor, so overrides must not rely on subclass fields.</p>
+     *
+     * @return the horizontal weight of the right speaker column
+     */
+    protected double getRightSpeakerWeightX() {
+        return 0;
     }
 
     /**

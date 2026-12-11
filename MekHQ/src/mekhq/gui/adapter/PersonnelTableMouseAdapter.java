@@ -81,6 +81,7 @@ import java.awt.event.MouseEvent;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -110,6 +111,7 @@ import megamek.logging.MMLogger;
 import mekhq.MekHQ;
 import mekhq.Utilities;
 import mekhq.campaign.Campaign;
+import mekhq.campaign.ForceHumanResources;
 import mekhq.campaign.Kill;
 import mekhq.campaign.campaignOptions.CampaignOption;
 import mekhq.campaign.campaignOptions.CampaignOptions;
@@ -142,6 +144,7 @@ import mekhq.campaign.personnel.medical.BodyLocation;
 import mekhq.campaign.personnel.medical.advancedMedical.InjuryUtil;
 import mekhq.campaign.personnel.medical.advancedMedicalAlternate.DiseaseService;
 import mekhq.campaign.personnel.medical.advancedMedicalAlternate.Inoculations;
+import mekhq.campaign.personnel.procreation.AbstractProcreation;
 import mekhq.campaign.personnel.quartermaster.AbstractKitIssuer;
 import mekhq.campaign.personnel.quartermaster.ArmorKitCatalog;
 import mekhq.campaign.personnel.quartermaster.ArmorKitIssuer;
@@ -252,6 +255,10 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
     private static final String CMD_REMOVE_SPOUSE = "REMOVE_SPOUSE";
     private static final String CMD_ADD_PREGNANCY = "ADD_PREGNANCY";
     private static final String CMD_REMOVE_PREGNANCY = "PREGNANCY_SPOUSE";
+    private static final String CMD_CHANGE_PREGNANCY_SIZE = "CHANGE_PREGNANCY_SIZE";
+    private static final String CMD_GIVE_BIRTH_NOW = "GIVE_BIRTH_NOW";
+    /** Passed with {@link #CMD_ADD_PREGNANCY} to roll the number of babies as normal. */
+    private static final int RANDOM_PREGNANCY_SIZE = 0;
     private static final String CMD_LOYALTY = "LOYALTY";
     private static final String CMD_PERSONALITY = "PERSONALITY";
     private static final String CMD_ADD_RANDOM_ABILITY = "ADD_RANDOM_ABILITY";
@@ -317,6 +324,7 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
     private final PersonnelTableModel personnelModel;
 
     private static final String GUI_RESOURCE_BUNDLE = "mekhq.resources.GUI";
+    private static final String PERSONNEL_RESOURCE_BUNDLE = "mekhq.resources.Personnel";
     @Deprecated(since = "0.50.11", forRemoval = true)
     private final transient ResourceBundle resources = ResourceBundle.getBundle("mekhq.resources.GUI",
           MekHQ.getMHQOptions().getLocale());
@@ -483,7 +491,8 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
                     campaign.getPlayerForce().getHumanResources().personUpdated(campaign, person);
                     if (getCampaignOptions().isUsePortraitForRole(role) &&
                               getCampaignOptions().get(CampaignOption.ASSIGN_PORTRAIT_ON_ROLE_CHANGE) &&
-                              person.getPortrait().hasDefaultFilename()) {
+                              person.getPortrait().hasDefaultFilename() &&
+                              ForceHumanResources.isRankEligibleForRandomPortrait(getCampaignOptions(), person)) {
                         Campaign campaign1 = getCampaign();
                         campaign1.getPlayerForce()
                               .getHumanResources()
@@ -504,15 +513,48 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
                 break;
             }
             case CMD_ADD_PREGNANCY: {
+                final AbstractProcreation procreation = getCampaign().getPlayerForce()
+                                                              .getHumanResources()
+                                                              .getProcreation();
+                final int size = MathUtility.parseInt(data[1]);
                 Stream.of(people)
                       .filter(person -> person.getGender().isFemale())
-                      .filter(person -> (getCampaign().getPlayerForce().getHumanResources().getProcreation()
-                                               .canProcreate(getCampaign().getLocalDate(), person, false) == null))
+                      .filter(person -> (procreation.canProcreate(getCampaign().getLocalDate(), person, false) ==
+                                               null))
                       .forEach(person -> {
-                          getCampaign().getPlayerForce().getHumanResources().getProcreation()
-                                .addPregnancy(getCampaign(), getCampaign().getLocalDate(), person, false);
+                          if (size == RANDOM_PREGNANCY_SIZE) {
+                              procreation.addPregnancy(getCampaign(), getCampaign().getLocalDate(), person, false);
+                          } else {
+                              procreation.addPregnancy(getCampaign(),
+                                    getCampaign().getLocalDate(),
+                                    person,
+                                    size,
+                                    false);
+                          }
                           MekHQ.triggerEvent(new PersonChangedEvent(person));
                       });
+                break;
+            }
+            case CMD_CHANGE_PREGNANCY_SIZE: {
+                final AbstractProcreation procreation = getCampaign().getPlayerForce()
+                                                              .getHumanResources()
+                                                              .getProcreation();
+                final int size = MathUtility.parseInt(data[1]);
+                Stream.of(people).filter(Person::isPregnant).forEach(person -> {
+                    procreation.setPregnancySize(person, size);
+                    MekHQ.triggerEvent(new PersonChangedEvent(person));
+                });
+                break;
+            }
+            case CMD_GIVE_BIRTH_NOW: {
+                // Births happen today, however far along the pregnancy is, with the usual reports and recovery
+                final AbstractProcreation procreation = getCampaign().getPlayerForce()
+                                                              .getHumanResources()
+                                                              .getProcreation();
+                Stream.of(people).filter(Person::isPregnant).forEach(person -> {
+                    procreation.birth(getCampaign(), getCampaign().getLocalDate(), person);
+                    MekHQ.triggerEvent(new PersonChangedEvent(person));
+                });
                 break;
             }
             case CMD_REMOVE_PREGNANCY: {
@@ -1188,7 +1230,7 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
             case CMD_FAMILY_TREE: {
                 new FamilyTreeDialog(gui.getFrame(),
                       selectedPerson.getGenealogy(),
-                      getCampaign().getPlayerForce().getPersonnel().values(),
+                      getCampaign().getPlayerForce().getHumanResources().getPersonnel(),
                       gui::focusOnPerson);
                 break;
             }
@@ -2375,11 +2417,11 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
 
                 LocalDate today = getCampaign().getLocalDate();
 
-                // Get all safe potential spouses sorted by age and then by surname
+                // Get all safe potential spouses, wherever they are, sorted by age and then by surname
                 final Campaign campaign = getCampaign();
                 final AbstractMarriage marriage = campaign.getPlayerForce().getHumanResources().getMarriage();
 
-                final List<Person> personnel = campaign.getPlayerForce().getPersonnel().values()
+                final List<Person> personnel = campaign.getPlayerForce().getHumanResources().getPersonnel()
                                                      .stream()
                                                      .filter(potentialSpouse -> marriage.safeSpouse(campaign,
                                                            today,
@@ -2654,7 +2696,7 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
                                   (campaign.getGameYear() < academy.getClosureYear())) {
                             // if the academy is local, is the system still populated?
                             if ((!academy.isLocal()) ||
-                                      (campaign.getCurrentSystem().getPopulation(campaign.getLocalDate()) > 0)) {
+                                      EducationController.isLocalCampusSystemPopulated(campaign, person)) {
                                 // is the person still within the correct age band?
                                 if ((person.getAge(campaign.getLocalDate()) < academy.getAgeMax()) &&
                                           (person.getAge(campaign.getLocalDate()) >= academy.getAgeMin())) {
@@ -3458,18 +3500,17 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
             miCommander.setName("miCommander");
             miCommander.setSelected(person.isCommander());
             miCommander.addActionListener(evt -> {
-                getCampaign().getPlayerForce()
-                      .getPersonnel()
-                      .values()
-                      .stream()
-                      .filter(Person::isCommander)
-                      .forEach(commander -> {
-                          commander.setCommander(false);
-                          getCampaign().addReport(PERSONNEL,
-                                String.format(resources.getString("removedCommander.format"),
-                                      commander.getHyperlinkedFullTitle()));
-                          MekHQ.triggerEvent(new PersonChangedEvent(commander));
-                      });
+                // The force has one commander wherever they are, so look at everyone, not just the main force
+                for (Person commander : getCampaign().getPlayerForce().getHumanResources().getPersonnel()) {
+                    if (!commander.isCommander()) {
+                        continue;
+                    }
+                    commander.setCommander(false);
+                    getCampaign().addReport(PERSONNEL,
+                          String.format(resources.getString("removedCommander.format"),
+                                commander.getHyperlinkedFullTitle()));
+                    MekHQ.triggerEvent(new PersonChangedEvent(commander));
+                }
                 if (miCommander.isSelected()) {
                     person.setCommander(true);
                     person.setSecondInCommand(false);
@@ -3485,16 +3526,15 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
             miSecondInCommand.setName("miSecondInCommand");
             miSecondInCommand.setSelected(person.isSecondInCommand());
             miSecondInCommand.addActionListener(evt -> {
-                getCampaign().getPlayerForce().getPersonnel()
-                      .values()
-                      .stream()
-                      .filter(Person::isSecondInCommand)
-                      .forEach(secondInCommand -> {
-                          secondInCommand.setSecondInCommand(false);
-                          getCampaign().addReport(PERSONNEL, getFormattedText("removedSecondInCommand.format",
-                                secondInCommand.getHyperlinkedFullTitle()));
-                          MekHQ.triggerEvent(new PersonChangedEvent(secondInCommand));
-                      });
+                for (Person secondInCommand : getCampaign().getPlayerForce().getHumanResources().getPersonnel()) {
+                    if (!secondInCommand.isSecondInCommand()) {
+                        continue;
+                    }
+                    secondInCommand.setSecondInCommand(false);
+                    getCampaign().addReport(PERSONNEL, getFormattedText("removedSecondInCommand.format",
+                          secondInCommand.getHyperlinkedFullTitle()));
+                    MekHQ.triggerEvent(new PersonChangedEvent(secondInCommand));
+                }
                 if (miSecondInCommand.isSelected()) {
                     person.setSecondInCommand(true);
                     person.setCommander(false);
@@ -3504,6 +3544,8 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
                 }
             });
             menu.add(miSecondInCommand);
+
+            addSeniorAppointmentsMenu(menu, person);
         }
 
         addFlagMenuItem(menu, selected, "blockMaternityLeave", null, Person::isBlockMaternityLeave,
@@ -3845,20 +3887,48 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
                           .filter(p -> p.getGender().isFemale())
                           .anyMatch(p -> getCampaign().getPlayerForce().getHumanResources().getProcreation()
                                                .canProcreate(getCampaign().getLocalDate(), p, false) == null)) {
-                    menuItem = new JMenuItem(resources.getString(oneSelected ?
-                                                                       "addPregnancy.text" :
-                                                                       "addPregnancies.text"));
-                    menuItem.setActionCommand(CMD_ADD_PREGNANCY);
+                    // A random number of babies as normal, or a set number for twins, triplets, and so on
+                    JMenu addPregnancyMenu = new JMenu(resources.getString(oneSelected ?
+                                                                                 "addPregnancy.text" :
+                                                                                 "addPregnancies.text"));
+                    menuItem = new JMenuItem(getText("pregnancySize.random.text"));
+                    menuItem.setActionCommand(makeCommand(CMD_ADD_PREGNANCY, String.valueOf(RANDOM_PREGNANCY_SIZE)));
                     menuItem.addActionListener(this);
-                    familyMenu.add(menuItem);
+                    addPregnancyMenu.add(menuItem);
+                    addPregnancyMenu.addSeparator();
+                    addPregnancySizeItems(addPregnancyMenu, CMD_ADD_PREGNANCY, null);
+                    familyMenu.add(addPregnancyMenu);
                 }
 
                 if (Stream.of(selected).anyMatch(Person::isPregnant)) {
+                    JMenu changePregnancySizeMenu = new JMenu(getText("changePregnancySize.text"));
+                    // With one person selected, their current number of babies is shown but can't be picked
+                    Integer currentSize = (oneSelected && person.isPregnant()) ?
+                                                person.getExtraData().get(AbstractProcreation.PREGNANCY_CHILDREN_DATA,
+                                                      1) :
+                                                null;
+                    addPregnancySizeItems(changePregnancySizeMenu, CMD_CHANGE_PREGNANCY_SIZE, currentSize);
+                    familyMenu.add(changePregnancySizeMenu);
+
+                    menuItem = new JMenuItem(getText("giveBirthNow.text"));
+                    menuItem.setToolTipText(wordWrap(getText("giveBirthNow.tooltip")));
+                    menuItem.setActionCommand(CMD_GIVE_BIRTH_NOW);
+                    menuItem.addActionListener(this);
+                    familyMenu.add(menuItem);
+
                     menuItem = new JMenuItem(resources.getString(oneSelected ?
                                                                        "removePregnancy.text" :
                                                                        "removePregnancies.text"));
                     menuItem.setActionCommand(CMD_REMOVE_PREGNANCY);
                     menuItem.addActionListener(this);
+                    familyMenu.add(menuItem);
+                }
+
+                // A biological child they already had, or an adopted child, for parents of any gender
+                if (oneSelected && !person.isChild(getCampaign().getLocalDate(), true)) {
+                    menuItem = new JMenuItem(getText("addNewChild.text"));
+                    menuItem.addActionListener(evt -> new AddChildDialog(getFrame(), getCampaign(), person)
+                                                            .setVisible(true));
                     familyMenu.add(menuItem);
                 }
             }
@@ -4049,6 +4119,25 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
     }
 
     /**
+     * Adds an item to the menu for each possible number of babies, from a single baby up to the most a pregnancy can
+     * have. Each item sends the given command with its number of babies.
+     *
+     * @param menu        the menu to add the items to
+     * @param command     the command each item sends
+     * @param currentSize the selected person's current number of babies, whose item is disabled, or {@code null} if
+     *                    there is none
+     */
+    private void addPregnancySizeItems(final JMenu menu, final String command, final @Nullable Integer currentSize) {
+        for (int size = 1; size <= AbstractProcreation.MAXIMUM_PREGNANCY_SIZE; size++) {
+            JMenuItem sizeItem = new JMenuItem(getText("pregnancySize." + size + ".text"));
+            sizeItem.setActionCommand(makeCommand(command, String.valueOf(size)));
+            sizeItem.addActionListener(this);
+            sizeItem.setEnabled((currentSize == null) || (currentSize != size));
+            menu.add(sizeItem);
+        }
+    }
+
+    /**
      * Creates a menu for changing the primary role of the selected personnel.
      * <p>
      * Evaluates the provided roles against the currently selected people to determine eligibility. Roles are
@@ -4216,6 +4305,93 @@ public class PersonnelTableMouseAdapter extends JPopupMenuAdapter {
             }
         }
         JMenuHelpers.addMenuIfNonEmpty(menu, deprecatedRoles);
+    }
+
+    /**
+     * Adds a submenu for the senior posts the company generator hands out, so the player can move a post to
+     * someone else or take it away. Each post has one holder, so appointing someone removes it from whoever held
+     * it before. A department head is one per department, so only the head of the same primary role is replaced.
+     *
+     * @param menu   the Flags menu to add the submenu to
+     * @param person the single selected person
+     */
+    private void addSeniorAppointmentsMenu(JMenu menu, Person person) {
+        JMenu appointmentsMenu = new JMenu(resources.getString("miSeniorAppointments.text"));
+        appointmentsMenu.setName("miSeniorAppointments");
+
+        addSeniorAppointmentMenuItem(appointmentsMenu, person, "miChiefMedicalOfficer",
+              Person::isChiefMedicalOfficer, Person::setChiefMedicalOfficer,
+              holder -> getTextAt(PERSONNEL_RESOURCE_BUNDLE, "seniorAppointment.chiefMedicalOfficer.title"));
+        addSeniorAppointmentMenuItem(appointmentsMenu, person, "miHeadTechnician",
+              Person::isHeadTechnician, Person::setHeadTechnician,
+              holder -> getTextAt(PERSONNEL_RESOURCE_BUNDLE, "seniorAppointment.headTechnician.title"));
+        addSeniorAppointmentMenuItem(appointmentsMenu, person, "miChiefAdministrator",
+              Person::isChiefAdministrator, Person::setChiefAdministrator,
+              holder -> getTextAt(PERSONNEL_RESOURCE_BUNDLE, "seniorAppointment.chiefAdministrator.title"));
+
+        // The generator only heads tech departments. The item still shows for anyone already flagged, so a head
+        // who has since changed role can have the post taken away.
+        PersonnelRole department = person.getPrimaryRole();
+        if (department.isTech() || person.isDepartmentHead()) {
+            addSeniorAppointmentMenuItem(appointmentsMenu, person, "miDepartmentHead",
+                  holder -> holder.isDepartmentHead() && (holder.getPrimaryRole() == department),
+                  Person::setDepartmentHead, Person::getDepartmentHeadTitle);
+        }
+
+        menu.add(appointmentsMenu);
+    }
+
+    /**
+     * Adds a checkbox for one senior post. Ticking it appoints the person and removes the post from every other
+     * holder; unticking it removes the post from the person. Each change is written to the daily report.
+     *
+     * @param menu        the menu to add the item to
+     * @param person      the single selected person
+     * @param resourceKey the resource bundle key for the item text and tooltip
+     * @param holdsPost   whether a given person holds this post
+     * @param setter      sets or clears the post on a person
+     * @param postTitle   the post's display name for a holder, read while they still hold it
+     */
+    private void addSeniorAppointmentMenuItem(JMenu menu, Person person, String resourceKey,
+          Predicate<Person> holdsPost, BiConsumer<Person, Boolean> setter, Function<Person, String> postTitle) {
+        JCheckBoxMenuItem item = new JCheckBoxMenuItem(resources.getString(resourceKey + ".text"));
+        item.setToolTipText(resources.getString(resourceKey + ".toolTipText"));
+        item.setName(resourceKey);
+        boolean alreadyHoldsPost = holdsPost.test(person);
+        item.setSelected(alreadyHoldsPost);
+        item.addActionListener(event -> {
+            if (alreadyHoldsPost) {
+                removeSeniorAppointment(person, setter, postTitle);
+                return;
+            }
+            for (Person incumbent : getCampaign().getPlayerForce().getHumanResources().getPersonnel()) {
+                if ((incumbent != person) && holdsPost.test(incumbent)) {
+                    removeSeniorAppointment(incumbent, setter, postTitle);
+                }
+            }
+            setter.accept(person, true);
+            getCampaign().addReport(PERSONNEL, getFormattedText("appointedSeniorPost.format",
+                  person.getHyperlinkedFullTitle(), postTitle.apply(person)));
+            MekHQ.triggerEvent(new PersonChangedEvent(person));
+        });
+        menu.add(item);
+    }
+
+    /**
+     * Takes a senior post away from its holder and writes the change to the daily report.
+     *
+     * @param holder    the person losing the post
+     * @param setter    clears the post on a person
+     * @param postTitle the post's display name, read before the post is cleared because a department head's title
+     *                  is empty once the flag is off
+     */
+    private void removeSeniorAppointment(Person holder, BiConsumer<Person, Boolean> setter,
+          Function<Person, String> postTitle) {
+        String title = postTitle.apply(holder);
+        setter.accept(holder, false);
+        getCampaign().addReport(PERSONNEL, getFormattedText("removedSeniorPost.format",
+              holder.getHyperlinkedFullTitle(), title));
+        MekHQ.triggerEvent(new PersonChangedEvent(holder));
     }
 
     /**

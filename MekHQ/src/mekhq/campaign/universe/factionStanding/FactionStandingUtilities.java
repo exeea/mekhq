@@ -32,6 +32,8 @@
  */
 package mekhq.campaign.universe.factionStanding;
 
+import static mekhq.campaign.universe.Faction.BANDIT_CASTE_FACTION_CODE;
+import static mekhq.campaign.universe.Faction.PIRATE_FACTION_CODE;
 import static mekhq.utilities.MHQInternationalization.getFormattedTextAt;
 import static mekhq.utilities.MHQInternationalization.getTextAt;
 
@@ -51,6 +53,7 @@ import mekhq.campaign.personnel.Person;
 import mekhq.campaign.personnel.PronounData;
 import mekhq.campaign.personnel.enums.PersonnelRole;
 import mekhq.campaign.universe.Faction;
+import mekhq.campaign.universe.Factions;
 import mekhq.campaign.universe.PlanetarySystem;
 import mekhq.campaign.universe.factionHints.FactionHints;
 
@@ -146,6 +149,30 @@ public class FactionStandingUtilities {
         final FactionStandingLevel standing = calculateFactionStandingLevel(regard);
 
         return standing.getNegotiationModifier();
+    }
+
+    /**
+     * Returns the negotiation modifier the player's negotiator gets for a contract, from the campaign's Standing with
+     * the contract's employer (the real sponsor, for a false flag operation).
+     *
+     * <p>A positive modifier makes the negotiator's Negotiation check easier, a negative one harder.</p>
+     *
+     * @param campaign the current campaign
+     * @param contract the contract being negotiated
+     *
+     * @return the negotiation modifier, or {@code 0} if Standing does not affect negotiations
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    public static int getNegotiationModifier(final Campaign campaign, final AbstractContract contract) {
+        if (!campaign.getCampaignOptions().isUseFactionStandingNegotiationSafe()) {
+            return 0;
+        }
+
+        double regard = campaign.getPlayerForce().getFactionStandings()
+                              .getRegardForFaction(contract.getStandingEmployerFactionCode(), true);
+        return getNegotiationModifier(regard);
     }
 
     /**
@@ -299,6 +326,28 @@ public class FactionStandingUtilities {
         final FactionStandingLevel standing = calculateFactionStandingLevel(regard);
 
         return standing.getContractPayMultiplier();
+    }
+
+    /**
+     * Returns the multiplier applied to a contract's monthly pay, from the campaign's Standing with the contract's
+     * employer (the real sponsor, for a false flag operation).
+     *
+     * @param campaign the current campaign
+     * @param contract the contract being paid
+     *
+     * @return the pay multiplier, or {@code 1.0} if Standing does not affect contract pay
+     *
+     * @author Illiani
+     * @since 0.51.01
+     */
+    public static double getContractPayMultiplier(final Campaign campaign, final AbstractContract contract) {
+        if (!campaign.getCampaignOptions().isUseFactionStandingContractPaySafe()) {
+            return 1.0;
+        }
+
+        double regard = campaign.getPlayerForce().getFactionStandings()
+                              .getRegardForFaction(contract.getStandingEmployerFactionCode(), true);
+        return getContractPayMultiplier(regard);
     }
 
     /**
@@ -635,7 +684,7 @@ public class FactionStandingUtilities {
             return true;
         }
 
-        return person.getPrisonerStatus().isFreeOrBondsman();
+        return !person.getPrisonerStatus().isFreeOrBondsman();
     }
 
     /**
@@ -891,18 +940,36 @@ public class FactionStandingUtilities {
      * @since 0.50.07
      */
     public static String getFallbackFactionKey(String dialogKey, Faction judgingFaction) {
+        // The Bandit Caste speaks with the pirates' voice, so it falls back the same way the pirates do
+        Faction textFaction = getJudgmentTextFaction(judgingFaction);
         String affixKey;
 
-        if (judgingFaction.isClan()) {
+        if (textFaction.isClan()) {
             affixKey = DIALOG_KEY_AFFIX_CLAN;
-        } else if (judgingFaction.isPeriphery()) {
+        } else if (textFaction.isPeriphery()) {
             affixKey = DIALOG_KEY_AFFIX_PERIPHERY;
         } else {
             affixKey = DIALOG_KEY_AFFIX_INNER_SPHERE;
         }
 
-        String judgingFactionCode = judgingFaction.getShortName();
+        String judgingFactionCode = textFaction.getShortName();
 
         return dialogKey.replace('.' + judgingFactionCode, '.' + affixKey);
+    }
+
+    /**
+     * Returns the faction whose dialog text should be used when a faction judges the player. The Bandit Caste is just
+     * another flavor of pirate, so it uses the pirates' text; every other faction speaks for itself.
+     *
+     * @param judgingFaction the faction issuing the judgment
+     *
+     * @return the pirate faction for the Bandit Caste (when it exists), otherwise {@code judgingFaction}
+     */
+    public static Faction getJudgmentTextFaction(Faction judgingFaction) {
+        if (!BANDIT_CASTE_FACTION_CODE.equals(judgingFaction.getShortName())) {
+            return judgingFaction;
+        }
+        Faction pirates = Factions.getInstance().getFaction(PIRATE_FACTION_CODE);
+        return (pirates != null) ? pirates : judgingFaction;
     }
 }

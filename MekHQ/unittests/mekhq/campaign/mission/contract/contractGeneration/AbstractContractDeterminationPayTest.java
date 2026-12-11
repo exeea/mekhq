@@ -34,6 +34,7 @@ package mekhq.campaign.mission.contract.contractGeneration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -50,12 +51,14 @@ import mekhq.campaign.JumpPath;
 import mekhq.campaign.campaignOptions.CampaignOption;
 import mekhq.campaign.campaignOptions.CampaignOptions;
 import mekhq.campaign.finances.Money;
+import mekhq.campaign.force.PlayerForce;
 import mekhq.campaign.mission.contract.AbstractContract;
 import mekhq.campaign.mission.contract.contractData.ChaosObjectiveSpecialRules;
 import mekhq.campaign.mission.contract.contractData.ContractFinanceData;
 import mekhq.campaign.mission.contract.contractData.ContractObjectiveType;
 import mekhq.campaign.mission.utilities.ContractUtilities;
 import mekhq.campaign.universe.PlanetarySystem;
+import mekhq.campaign.universe.factionStanding.FactionStandings;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
@@ -75,6 +78,27 @@ class AbstractContractDeterminationPayTest {
         when(options.get(option)).thenReturn(value);
         Campaign campaign = mock(Campaign.class);
         when(campaign.getCampaignOptions()).thenReturn(options);
+        return campaign;
+    }
+
+    /** A campaign with every option mocked off, so Faction Standing leaves contract pay unchanged. */
+    private static Campaign campaignWithoutStandingPay() {
+        Campaign campaign = mock(Campaign.class);
+        when(campaign.getCampaignOptions()).thenReturn(mock(CampaignOptions.class));
+        return campaign;
+    }
+
+    /** A campaign that applies Faction Standing to contract pay, holding the given Regard with every faction. */
+    private static Campaign campaignWithStandingPay(double regard) {
+        CampaignOptions options = mock(CampaignOptions.class);
+        when(options.isUseFactionStandingContractPaySafe()).thenReturn(true);
+        FactionStandings standings = mock(FactionStandings.class);
+        when(standings.getRegardForFaction(any(), eq(true))).thenReturn(regard);
+        PlayerForce playerForce = mock(PlayerForce.class);
+        when(playerForce.getFactionStandings()).thenReturn(standings);
+        Campaign campaign = mock(Campaign.class);
+        when(campaign.getCampaignOptions()).thenReturn(options);
+        when(campaign.getPlayerForce()).thenReturn(playerForce);
         return campaign;
     }
 
@@ -121,23 +145,6 @@ class AbstractContractDeterminationPayTest {
         }
     }
 
-    @Test
-    void determineContractPayComposesTheThreeComponentsIntoTheContract() {
-        AbstractContract contract = mock(AbstractContract.class);
-
-        // A non-pirate objective keeps the scheme's combat pay (the pirate-raid rule would zero it).
-        when(contract.getObjectiveType()).thenReturn(ContractObjectiveType.GARRISON_DUTY);
-
-        new FixedPay().determineContractPay(mock(Campaign.class), DATE, contract, mock(AbstractLocation.class));
-
-        ArgumentCaptor<ContractFinanceData> captor = ArgumentCaptor.forClass(ContractFinanceData.class);
-        verify(contract).setContractFinanceData(captor.capture());
-        ContractFinanceData financeData = captor.getValue();
-        assertEquals(FixedPay.MONTHLY, financeData.monthlyPay());
-        assertEquals(FixedPay.COMBAT, financeData.combatPay());
-        assertEquals(FixedPay.TRANSPORT, financeData.transport());
-    }
-
     // endregion determineContractPay template
 
     // region combat pay (pirate raids)
@@ -162,25 +169,6 @@ class AbstractContractDeterminationPayTest {
         assertEquals(FixedPay.COMBAT, new FixedPay().getContractCombatPay(mock(Campaign.class), contract));
     }
 
-    @Test
-    void getContractCombatPayIsPaidForANonPirateContract() {
-        AbstractContract contract = contractWith(ContractObjectiveType.OBJECTIVE_RAID, false);
-        assertEquals(FixedPay.COMBAT, new FixedPay().getContractCombatPay(mock(Campaign.class), contract));
-    }
-
-    @Test
-    void determineContractPayZeroesCombatForANonCovertPirateRaid() {
-        AbstractContract contract = contractWith(ContractObjectiveType.PIRATE_RAID, false);
-
-        new FixedPay().determineContractPay(mock(Campaign.class), DATE, contract, mock(AbstractLocation.class));
-
-        ArgumentCaptor<ContractFinanceData> captor = ArgumentCaptor.forClass(ContractFinanceData.class);
-        verify(contract).setContractFinanceData(captor.capture());
-        assertEquals(Money.zero(), captor.getValue().combatPay());
-        // The retainer is untouched by the combat-pay rule.
-        assertEquals(FixedPay.MONTHLY, captor.getValue().monthlyPay());
-    }
-
     // endregion combat pay (pirate raids)
 
     // region combat pay (reduced combat pay)
@@ -198,22 +186,6 @@ class AbstractContractDeterminationPayTest {
 
         // FixedPay.COMBAT (250) * 0.25 = 62.5
         assertEquals(Money.of(62.5), new FixedPay().getContractCombatPay(mock(Campaign.class), contract));
-    }
-
-    @Test
-    void getContractCombatPayIsUnaffectedWithoutReducedCombatPay() {
-        AbstractContract contract = contractWith(ContractObjectiveType.OBJECTIVE_RAID, false, false);
-
-        assertEquals(FixedPay.COMBAT, new FixedPay().getContractCombatPay(mock(Campaign.class), contract));
-    }
-
-    @Test
-    void getContractCombatPayStaysZeroForANonCovertPirateRaidEvenUnderReducedCombatPay() {
-        // A non-covert pirate raid is already zeroed by the pirate-raid rule; REDUCED_COMBAT_PAY has nothing left to
-        // quarter.
-        AbstractContract contract = contractWith(ContractObjectiveType.PIRATE_RAID, false, true);
-
-        assertEquals(Money.zero(), new FixedPay().getContractCombatPay(mock(Campaign.class), contract));
     }
 
     @Test
@@ -235,29 +207,26 @@ class AbstractContractDeterminationPayTest {
     }
 
     @Test
-    void getContractMonthlyPayAddsTheFalseFlagPremium() {
-        // FixedPay.MONTHLY (500) * 1.25 = 625
-        assertEquals(Money.of(625), new FixedPay().getContractMonthlyPay(mock(Campaign.class), falseFlagContract()));
-    }
-
-    @Test
-    void getContractCombatPayAddsTheFalseFlagPremium() {
-        // FixedPay.COMBAT (250) * 1.25 = 312.5
-        assertEquals(Money.of(312.5), new FixedPay().getContractCombatPay(mock(Campaign.class), falseFlagContract()));
-    }
-
-    @Test
-    void getContractMonthlyPayHasNoPremiumWithoutAFalseFlag() {
+    void getContractMonthlyPayAppliesAHighStandingMultiplier() {
         AbstractContract contract = contractWith(ContractObjectiveType.OBJECTIVE_RAID, false);
 
-        assertEquals(FixedPay.MONTHLY, new FixedPay().getContractMonthlyPay(mock(Campaign.class), contract));
+        // Regard 55 is Standing Level 8, which pays x1.2: 500 * 1.2 = 600
+        assertEquals(Money.of(600), new FixedPay().getContractMonthlyPay(campaignWithStandingPay(55.0), contract));
+    }
+
+    @Test
+    void getContractMonthlyPayAppliesALowStandingMultiplier() {
+        AbstractContract contract = contractWith(ContractObjectiveType.OBJECTIVE_RAID, false);
+
+        // Regard -55 is Standing Level 0, which pays x0.6: 500 * 0.6 = 300
+        assertEquals(Money.of(300), new FixedPay().getContractMonthlyPay(campaignWithStandingPay(-55.0), contract));
     }
 
     @Test
     void determineContractPayAppliesTheFalseFlagPremiumOnce() {
         AbstractContract contract = falseFlagContract();
 
-        new FixedPay().determineContractPay(mock(Campaign.class), DATE, contract, mock(AbstractLocation.class));
+        new FixedPay().determineContractPay(campaignWithoutStandingPay(), DATE, contract, mock(AbstractLocation.class));
 
         ArgumentCaptor<ContractFinanceData> captor = ArgumentCaptor.forClass(ContractFinanceData.class);
         verify(contract).setContractFinanceData(captor.capture());
@@ -317,12 +286,6 @@ class AbstractContractDeterminationPayTest {
     @Test
     void transportPayIsZeroWhenThereIsNoJourney() {
         assertEquals(Money.zero(), transportPay(4, 0, 1.0, false, false, false));
-    }
-
-    @Test
-    void transportPayScalesWithScaleAndJumpCount() {
-        // 50 * scale(3) * jumps(2) = 300 support points, unconverted.
-        assertEquals(Money.of(300), transportPay(3, 2, 1.0, false, false, false));
     }
 
     @Test

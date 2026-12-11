@@ -155,12 +155,20 @@ public final class SupportPersonnelToTOE {
      * <p>This is the single definition of "is this person support staff", shared by generation and by the carrier
      * reconciler so the two can never disagree about who belongs in the TOE.</p>
      *
+     * <p>Vessel crew are not support staff even though {@link PersonnelRole#isTech()} counts them: they serve aboard
+     * their ship and maintain it from there. Carrying them left a newly crewed DropShip's crew seated in a support
+     * squad as well, so the ship found nobody aboard to act as its engineer while its crew seats still read as
+     * full.</p>
+     *
      * @param role the role to classify; may be {@code null}
      *
      * @return the section that carries this role, or {@code null} if the role is not carried
      */
     public static @Nullable SupportSection sectionFor(@Nullable PersonnelRole role) {
         if (role == null) {
+            return null;
+        }
+        if (role.isVesselCrew()) {
             return null;
         }
         if (role.isTech() || role.isAstech()) {
@@ -1137,19 +1145,6 @@ public final class SupportPersonnelToTOE {
     }
 
     /**
-     * The capability vehicles still to build for a section, less those the campaign already owns.
-     *
-     * <p>A freshly generated command owns none, so it gets the full count. A campaign converted to support teams
-     * may already field them - bought, or granted when the capability's option was switched on - and building the
-     * full count again would duplicate them.</p>
-     *
-     * @param campaign    the campaign whose hangar is counted
-     * @param unitName    the capability vehicle to build
-     * @param targetCount how many the command should field
-     *
-     * @return a single spec for the missing vehicles, or an empty list when none are missing
-     */
-    /**
      * The vehicles still needed to reach {@code targetCount} of a capability fielded under one name.
      *
      * @param campaign    the campaign whose hangar is counted
@@ -1168,6 +1163,20 @@ public final class SupportPersonnelToTOE {
         return List.of(new VehicleSpec(unitName, missing));
     }
 
+    /**
+     * The capability vehicles still to build for a section, less those the campaign already owns.
+     *
+     * <p>A freshly generated command owns none, so it gets the full count. A campaign converted to support teams
+     * may already field them - bought, or granted when the capability's option was switched on - and building the
+     * full count again would duplicate them.</p>
+     *
+     * @param campaign    the campaign whose hangar is counted
+     * @param capability  the capability to build vehicles for
+     * @param faction     the faction the vehicles are rolled for when the capability has no single named unit
+     * @param targetCount how many the command should field
+     *
+     * @return the specs for the missing vehicles, or an empty list when none are missing
+     */
     static List<VehicleSpec> vehiclesStillNeeded(Campaign campaign, SupportCapability capability,
           Faction faction, int targetCount) {
         // A named capability is infantry and is counted by name. A rolled one has no single name to count or to
